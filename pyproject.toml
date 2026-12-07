@@ -1,0 +1,20 @@
+[project]
+name = "ai-gateway"
+version = "0.1.0"
+description = "A resilient, OpenAI-compatible gateway for multiple LLM providers with fallback, limits, budgets, caching and cost tracking."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Framework :: AsyncIO",
+    "Typing :: Typed",
+]
+dependencies = []
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/gateway"]
