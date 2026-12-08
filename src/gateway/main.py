@@ -1,6 +1,6 @@
 """Application factory: builds a fully configured FastAPI app from a Settings object."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -13,7 +13,7 @@ from gateway.settings import Settings, get_settings
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Own the app's long-lived resources.
 
     Code before ``yield`` runs once at startup, code after it once at shutdown.
