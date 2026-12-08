@@ -11,7 +11,17 @@ A resilient, OpenAI-compatible gateway that gives applications one stable API ov
 
 ```bash
 uv sync
+cp .env.example .env    # optional: every setting has a default
 ```
+
+## Run
+
+```bash
+uv run python -m gateway                 # host and port from settings (default 127.0.0.1:8000)
+curl http://127.0.0.1:8000/healthz       # {"status":"ok"}
+```
+
+Interactive API docs are at `/docs` (disabled when `GATEWAY_ENV=prod`).
 
 ## Development
 

@@ -1,0 +1,41 @@
+"""Application factory: builds a fully configured FastAPI app from a Settings object."""
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+
+from gateway import __version__
+from gateway.api import health
+from gateway.settings import Settings, get_settings
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Own the app's long-lived resources.
+
+    Code before ``yield`` runs once at startup, code after it once at shutdown.
+    Shared clients (httpx, Redis, the database) are created and closed here.
+    """
+    yield
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    """Build the app. Tests pass their own ``Settings``; production uses the environment."""
+    settings = settings or get_settings()
+    show_docs = settings.env != "prod"
+
+    app = FastAPI(
+        title="AI Gateway",
+        version=__version__,
+        lifespan=lifespan,
+        docs_url="/docs" if show_docs else None,
+        redoc_url=None,
+        openapi_url="/openapi.json" if show_docs else None,
+    )
+    app.state.settings = settings
+    app.include_router(health.router)
+    return app
+
+
+app = create_app()

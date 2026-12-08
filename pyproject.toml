@@ -11,7 +11,9 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
+    "fastapi>=0.165.2",
     "pydantic-settings>=2.16.4",
+    "uvicorn[standard]>=0.56.0",
 ]
 
 [build-system]
@@ -23,6 +25,7 @@ packages = ["src/gateway"]
 
 [dependency-groups]
 dev = [
+    "httpx2>=2.18.1",
     "mypy>=2.4.1",
     "pre-commit>=4.7.0",
     "pytest>=9.2.0",
