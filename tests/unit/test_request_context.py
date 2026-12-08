@@ -122,12 +122,13 @@ async def test_planted_secret_never_reaches_the_logs(
 async def test_unhandled_error_is_logged_as_500(
     client: httpx2.AsyncClient, log_buffer: io.StringIO
 ) -> None:
-    with pytest.raises(RuntimeError, match="boom"):
-        await client.get("/boom")
+    response = await client.get("/boom")
 
+    assert response.status_code == 500
     [line] = access_lines(log_buffer)
     assert line["status"] == 500
     assert line["level"] == "error"
+    assert line["request_id"] == response.headers["x-request-id"]
 
 
 async def test_context_is_cleared_after_the_request(client: httpx2.AsyncClient) -> None:

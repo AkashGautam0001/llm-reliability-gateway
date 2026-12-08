@@ -6,6 +6,7 @@ import structlog
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from gateway.api.errors import internal_error_response
 from gateway.core.context import request_id_var
 from gateway.core.ids import is_valid_request_id, new_request_id
 from gateway.core.logging import get_logger
@@ -13,10 +14,14 @@ from gateway.core.logging import get_logger
 REQUEST_ID_HEADER = "x-request-id"
 
 access_log = get_logger("gateway.access")
+error_log = get_logger("gateway.errors")
 
 
 class RequestContextMiddleware:
     """Give every request an id, put it in the logs and the response, and log the outcome.
+
+    It is also the last line of defence: an exception nothing else handled becomes a
+    500 error envelope here, with the request id, and its traceback goes to the logs only.
 
     Written as plain ASGI rather than Starlette's BaseHTTPMiddleware: that one wraps
     streaming responses awkwardly and runs the app in a separate task, which breaks
@@ -40,18 +45,27 @@ class RequestContextMiddleware:
         structlog.contextvars.bind_contextvars(request_id=request_id)
         token = request_id_var.set(request_id)
 
-        status = 500  # what the client gets if the app raises before sending anything
+        status = 500
+        response_started = False
         start = time.perf_counter()
 
         async def send_with_request_id(message: Message) -> None:
-            nonlocal status
+            nonlocal status, response_started
             if message["type"] == "http.response.start":
                 status = message["status"]
+                response_started = True
                 MutableHeaders(scope=message)[REQUEST_ID_HEADER] = request_id
             await send(message)
 
         try:
             await self.app(scope, receive, send_with_request_id)
+        except Exception:
+            error_log.exception("unhandled_error")
+            if response_started:
+                # Part of the response is already on the wire (a stream broke midway):
+                # no valid error response is possible, so let the server close the connection.
+                raise
+            await internal_error_response()(scope, receive, send_with_request_id)
         finally:
             latency_ms = round((time.perf_counter() - start) * 1000, 2)
             log = access_log.error if status >= 500 else access_log.info

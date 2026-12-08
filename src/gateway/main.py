@@ -7,6 +7,7 @@ from fastapi import FastAPI
 
 from gateway import __version__
 from gateway.api import health
+from gateway.api.errors import register_exception_handlers
 from gateway.api.middleware import RequestContextMiddleware
 from gateway.core.logging import configure_logging
 from gateway.settings import Settings, get_settings
@@ -37,6 +38,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_url="/openapi.json" if show_docs else None,
     )
     app.state.settings = settings
+    register_exception_handlers(app)
     app.include_router(health.router)
     app.add_middleware(RequestContextMiddleware)
     return app
