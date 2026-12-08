@@ -28,6 +28,7 @@ packages = ["src/gateway"]
 dev = [
     "httpx2>=2.18.1",
     "mypy>=2.4.1",
+    "openai>=3.66.0",
     "pre-commit>=4.7.0",
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
@@ -38,7 +39,7 @@ dev = [
 [tool.ruff]
 target-version = "py312"
 line-length = 100
-src = ["src", "tests"]
+src = ["src", "tests", "."]
 
 [tool.ruff.lint]
 select = [
@@ -58,7 +59,7 @@ select = [
 "tests/**" = ["S101"]  # assert is how pytest works
 
 [tool.ruff.lint.isort]
-known-first-party = ["gateway"]
+known-first-party = ["gateway", "mock_provider"]
 
 [tool.ruff.format]
 line-ending = "lf"
@@ -73,11 +74,12 @@ pretty = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]  # mock_provider/ lives at the repo root, outside the installed package
 addopts = [
     "--strict-markers",
     "--strict-config",
     "--import-mode=importlib",
-    "--cov=gateway",
+    "--cov",
     "--cov-report=term-missing:skip-covered",
 ]
 asyncio_mode = "auto"
@@ -86,7 +88,7 @@ filterwarnings = ["error"]
 
 [tool.coverage.run]
 branch = true
-source = ["gateway"]
+source = ["gateway", "mock_provider"]
 
 [tool.coverage.report]
 fail_under = 85

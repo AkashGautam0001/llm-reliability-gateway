@@ -27,7 +27,7 @@ repos:
         types_or: [python, pyi]
       - id: mypy
         name: mypy
-        entry: uv run mypy src
+        entry: uv run mypy src mock_provider
         language: system
         types_or: [python, pyi]
         pass_filenames: false
