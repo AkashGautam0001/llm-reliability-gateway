@@ -1,0 +1,76 @@
+"""Environment-driven configuration, validated once at startup."""
+
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import AnyHttpUrl, BaseModel, Field, SecretStr, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+Environment = Literal["dev", "test", "prod"]
+LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+
+
+class ServerSettings(BaseModel):
+    host: str = "127.0.0.1"
+    port: int = Field(default=8000, ge=1, le=65535)
+
+
+class LogSettings(BaseModel):
+    level: LogLevel = "INFO"
+    json_output: bool = True
+
+
+class ProviderSettings(BaseModel):
+    base_url: AnyHttpUrl
+    api_key: SecretStr | None = None
+    timeout_s: float = Field(default=30.0, gt=0)
+
+
+# One subclass per provider so each carries its own default URL. Setting only
+# GATEWAY_OPENAI__API_KEY then keeps the default base_url instead of losing it.
+class OpenAISettings(ProviderSettings):
+    base_url: AnyHttpUrl = AnyHttpUrl("https://api.openai.com/v1")
+
+
+class AnthropicSettings(ProviderSettings):
+    base_url: AnyHttpUrl = AnyHttpUrl("https://api.anthropic.com/v1")
+
+
+class MockProviderSettings(ProviderSettings):
+    base_url: AnyHttpUrl = AnyHttpUrl("http://127.0.0.1:9000/v1")
+
+
+class Settings(BaseSettings):
+    """All gateway settings. Env vars use the ``GATEWAY_`` prefix and ``__`` for nesting.
+
+    Example: ``GATEWAY_OPENAI__API_KEY=sk-...`` sets ``settings.openai.api_key``.
+    """
+
+    model_config = SettingsConfigDict(
+        env_prefix="GATEWAY_",
+        env_nested_delimiter="__",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="forbid",
+        frozen=True,
+    )
+
+    env: Environment = "dev"
+    server: ServerSettings = ServerSettings()
+    log: LogSettings = LogSettings()
+    openai: OpenAISettings = OpenAISettings()
+    anthropic: AnthropicSettings = AnthropicSettings()
+    mock: MockProviderSettings = MockProviderSettings()
+
+    @model_validator(mode="after")
+    def _prod_requires_json_logs(self) -> "Settings":
+        if self.env == "prod" and not self.log.json_output:
+            msg = "log.json_output must be true when env is 'prod'"
+            raise ValueError(msg)
+        return self
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Load and validate settings once; later calls return the same object."""
+    return Settings()
