@@ -25,6 +25,12 @@ class Message(BaseModel):
         )
 
 
+class StreamOptions(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    include_usage: bool = False
+
+
 class ChatCompletionRequest(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -33,6 +39,10 @@ class ChatCompletionRequest(BaseModel):
     max_tokens: int | None = Field(default=None, ge=1)
     max_completion_tokens: int | None = Field(default=None, ge=1)
     stream: bool = False
+    stream_options: StreamOptions | None = None
+
+    def wants_stream_usage(self) -> bool:
+        return self.stream_options is not None and self.stream_options.include_usage
 
     def token_limit(self) -> int | None:
         return self.max_completion_tokens or self.max_tokens
@@ -62,3 +72,20 @@ class ChatCompletion(BaseModel):
     model: str
     choices: list[Choice]
     usage: Usage
+
+
+class ChunkChoice(BaseModel):
+    index: int
+    # A dict, not a model: OpenAI sends only the keys that are present in each delta
+    # ({"role": ..., "content": ""} first, then {"content": ...}, finally {}).
+    delta: dict[str, str]
+    finish_reason: Literal["stop", "length"] | None = None
+
+
+class ChatCompletionChunk(BaseModel):
+    id: str
+    object: Literal["chat.completion.chunk"] = "chat.completion.chunk"
+    created: int
+    model: str
+    choices: list[ChunkChoice]
+    usage: Usage | None = None

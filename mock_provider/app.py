@@ -8,10 +8,11 @@ from collections.abc import Callable
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
-from mock_provider.completions import complete
+from mock_provider.completions import complete, stream_chunks
 from mock_provider.schemas import ChatCompletion, ChatCompletionRequest
+from mock_provider.sse import sse_stream
 
 Clock = Callable[[], float]
 
@@ -43,9 +44,23 @@ def create_app(clock: Clock = time.time) -> FastAPI:
     async def healthz() -> dict[str, str]:
         return {"status": "ok"}
 
-    @app.post("/v1/chat/completions")
-    async def chat_completions(request: ChatCompletionRequest) -> ChatCompletion:
-        return complete(request, created=int(clock()))
+    # response_model=None: the route returns either a JSON body or a stream, so FastAPI
+    # must not try to build one response schema from the union.
+    @app.post("/v1/chat/completions", response_model=None)
+    async def chat_completions(
+        request: ChatCompletionRequest,
+    ) -> ChatCompletion | StreamingResponse:
+        created = int(clock())
+        if not request.stream:
+            return complete(request, created=created)
+        return StreamingResponse(
+            sse_stream(
+                stream_chunks(request, created=created),
+                with_usage=request.wants_stream_usage(),
+            ),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache"},
+        )
 
     return app
 

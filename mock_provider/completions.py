@@ -1,11 +1,16 @@
 """Deterministic completions: the same request always produces the same reply and usage."""
 
 import hashlib
+from collections.abc import Iterator
+from dataclasses import dataclass
+from typing import Literal
 
 from mock_provider.schemas import (
     ChatCompletion,
+    ChatCompletionChunk,
     ChatCompletionRequest,
     Choice,
+    ChunkChoice,
     ResponseMessage,
     Usage,
 )
@@ -31,16 +36,37 @@ def reply_words(request: ChatCompletionRequest) -> list[str]:
     return f"Mock reply to: {echoed}".split()
 
 
-def complete(request: ChatCompletionRequest, *, created: int) -> ChatCompletion:
+@dataclass(frozen=True)
+class Reply:
+    """Everything a response needs, computed once for both the plain and the streaming path."""
+
+    words: list[str]
+    finish_reason: Literal["stop", "length"]
+    usage: Usage
+
+
+def build_reply(request: ChatCompletionRequest) -> Reply:
     words = reply_words(request)
     limit = request.token_limit()
     truncated = limit is not None and len(words) > limit
     if truncated:
         words = words[:limit]
-    content = " ".join(words)
 
     prompt_tokens = sum(count_tokens(m.text()) for m in request.messages)
-    completion_tokens = count_tokens(content)
+    completion_tokens = len(words)
+    return Reply(
+        words=words,
+        finish_reason="length" if truncated else "stop",
+        usage=Usage(
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=prompt_tokens + completion_tokens,
+        ),
+    )
+
+
+def complete(request: ChatCompletionRequest, *, created: int) -> ChatCompletion:
+    reply = build_reply(request)
     return ChatCompletion(
         id=completion_id(request),
         created=created,
@@ -48,13 +74,44 @@ def complete(request: ChatCompletionRequest, *, created: int) -> ChatCompletion:
         choices=[
             Choice(
                 index=0,
-                message=ResponseMessage(content=content),
-                finish_reason="length" if truncated else "stop",
+                message=ResponseMessage(content=" ".join(reply.words)),
+                finish_reason=reply.finish_reason,
             )
         ],
-        usage=Usage(
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
-            total_tokens=prompt_tokens + completion_tokens,
-        ),
+        usage=reply.usage,
     )
+
+
+def stream_chunks(request: ChatCompletionRequest, *, created: int) -> Iterator[ChatCompletionChunk]:
+    """The chunks of a streamed reply, in OpenAI's order.
+
+    1. role: ``{"role": "assistant", "content": ""}``
+    2. one chunk per word: ``{"content": " word"}``
+    3. an empty delta carrying ``finish_reason``
+    4. only if ``stream_options.include_usage``: ``choices: []`` plus ``usage``
+    """
+    reply = build_reply(request)
+    with_usage = request.wants_stream_usage()
+
+    def chunk(
+        delta: dict[str, str], finish_reason: Literal["stop", "length"] | None = None
+    ) -> ChatCompletionChunk:
+        return ChatCompletionChunk(
+            id=completion_id(request),
+            created=created,
+            model=request.model,
+            choices=[ChunkChoice(index=0, delta=delta, finish_reason=finish_reason)],
+        )
+
+    yield chunk({"role": "assistant", "content": ""})
+    for i, word in enumerate(reply.words):
+        yield chunk({"content": word if i == 0 else f" {word}"})
+    yield chunk({}, finish_reason=reply.finish_reason)
+    if with_usage:
+        yield ChatCompletionChunk(
+            id=completion_id(request),
+            created=created,
+            model=request.model,
+            choices=[],
+            usage=reply.usage,
+        )
