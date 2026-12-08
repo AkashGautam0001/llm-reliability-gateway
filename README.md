@@ -40,8 +40,12 @@ It can fail on purpose. Per request, with headers:
 | `X-Mock-Jitter-Ms: 100` | plus a random 0–100 ms |
 | `X-Mock-Status: 503` | answer 503 (always, unless an error rate is also given) |
 | `X-Mock-Error-Rate: 0.3` | fail 30% of requests (with `X-Mock-Status`, or 500) |
+| `X-Mock-Retry-After: 5` | add `Retry-After: 5` to error responses (e.g. with `X-Mock-Status: 429`) |
+| `X-Mock-Failure: malformed` | fail with a 200 whose body is broken JSON |
+| `X-Mock-Failure: reset` | fail by dropping the connection mid-response |
+| `X-Mock-Failure: hang` | fail by never answering (until the client disconnects) |
 
-Or for every request: `PUT /_mock/faults` with `{"latency_ms": 300, "error_rate": 0.3}`; `DELETE /_mock/faults` resets. Responses carry `X-Mock-Fault` naming the faults that were injected.
+Or for every request: `PUT /_mock/faults` with `{"latency_ms": 300, "error_rate": 0.3}`. Add `"recover_after_s": 30` to simulate an outage that ends by itself. `DELETE /_mock/faults` resets. Responses carry `X-Mock-Fault` naming the faults that were injected.
 
 ## Development
 

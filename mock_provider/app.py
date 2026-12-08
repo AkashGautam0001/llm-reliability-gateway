@@ -13,6 +13,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from mock_provider.completions import complete, stream_chunks
+from mock_provider.failures import failure_response
 from mock_provider.faults import (
     FaultConfig,
     InvalidFaultHeaderError,
@@ -20,6 +21,7 @@ from mock_provider.faults import (
     config_for_request,
     openai_error_body,
     plan_faults,
+    recovered,
 )
 from mock_provider.schemas import ChatCompletionRequest
 from mock_provider.sse import sse_stream
@@ -42,13 +44,25 @@ def create_app(
     clock: Clock = time.time,
     rng: random.Random | None = None,
     sleep: Sleep = asyncio.sleep,
+    monotonic: Clock = time.monotonic,
 ) -> FastAPI:
-    """Everything non-deterministic is injectable: the clock, the randomness and the
-    sleeping. Tests pass a seeded ``Random`` and a sleep that records instead of waiting."""
+    """Everything non-deterministic is injectable: the clocks, the randomness and the
+    sleeping. Tests pass a seeded ``Random`` and a sleep that records instead of waiting.
+
+    ``clock`` is wall time, for the ``created`` field. ``monotonic`` measures durations
+    (recover_after_s): it never jumps when the system clock is changed.
+    """
     app = FastAPI(title="Mock LLM provider", docs_url=None, redoc_url=None)
     app.exception_handler(RequestValidationError)(_invalid_request)
     app.state.fault_defaults = FaultConfig()
+    app.state.faults_set_at = monotonic()
     rng = rng or random.Random()
+
+    def current_defaults() -> FaultConfig:
+        defaults: FaultConfig = app.state.fault_defaults
+        if recovered(defaults, set_at=app.state.faults_set_at, now=monotonic()):
+            return FaultConfig()
+        return defaults
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
@@ -62,6 +76,7 @@ def create_app(
     @app.put("/_mock/faults")
     async def set_faults(config: FaultConfig) -> FaultConfig:
         app.state.fault_defaults = config
+        app.state.faults_set_at = monotonic()
         return config
 
     @app.delete("/_mock/faults")
@@ -75,7 +90,7 @@ def create_app(
     @app.post("/v1/chat/completions", response_model=None)
     async def chat_completions(request: ChatCompletionRequest, http_request: Request) -> Response:
         try:
-            config = config_for_request(app.state.fault_defaults, http_request.headers)
+            config = config_for_request(current_defaults(), http_request.headers)
         except InvalidFaultHeaderError as exc:
             return JSONResponse(
                 status_code=400, content=openai_error_body(400, f"Invalid fault header: {exc}")
@@ -85,12 +100,9 @@ def create_app(
 
         if plan.delay_s:
             await sleep(plan.delay_s)  # asyncio.sleep: other requests keep being served
-        if plan.error_status is not None:
-            return JSONResponse(
-                status_code=plan.error_status,
-                content=openai_error_body(plan.error_status, "Injected fault."),
-                headers=fault_headers,
-            )
+        failure = await failure_response(plan, http_request, fault_headers)
+        if failure is not None:
+            return failure
 
         created = int(clock())
         if not request.stream:

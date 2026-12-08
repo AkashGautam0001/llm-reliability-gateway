@@ -97,7 +97,10 @@ source = ["gateway", "mock_provider"]
 [tool.coverage.report]
 fail_under = 85
 show_missing = true
-exclude_also = ['if __name__ == "__main__":']
+exclude_also = [
+    'if __name__ == "__main__":',
+    'assert_never\(',  # unreachable by construction; mypy proves it
+]
 
 [tool.pydantic-mypy]
 init_forbid_extra = true

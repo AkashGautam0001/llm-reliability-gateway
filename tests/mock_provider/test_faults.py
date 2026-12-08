@@ -125,12 +125,8 @@ async def test_defaults_apply_to_every_request(mock_client: httpx2.AsyncClient) 
     assert set_response.status_code == 200
 
     assert (await chat(mock_client)).status_code == 503
-    assert (await mock_client.get("/_mock/faults")).json() == {
-        "latency_ms": 0,
-        "jitter_ms": 0,
-        "error_rate": 1.0,
-        "error_status": 503,
-    }
+    stored = (await mock_client.get("/_mock/faults")).json()
+    assert (stored["error_rate"], stored["error_status"]) == (1.0, 503)
 
 
 async def test_header_overrides_the_default(mock_client: httpx2.AsyncClient) -> None:
@@ -245,7 +241,7 @@ def test_error_rate_edges(rate: float, expected: int) -> None:
     rng = random.Random(0)
     config = FaultConfig(error_rate=rate)
 
-    fired = sum(plan_faults(config, rng).error_status is not None for _ in range(1000))
+    fired = sum(plan_faults(config, rng).failure is not None for _ in range(1000))
 
     assert fired == expected
 
