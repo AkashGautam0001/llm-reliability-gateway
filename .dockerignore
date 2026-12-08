@@ -1,0 +1,9 @@
+# Allowlist: send only what the image needs to the build context, so caches, local
+# environments, secrets (.env) and anything else in the working tree stay out.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!src/
+!mock_provider/
+**/__pycache__

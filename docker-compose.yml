@@ -1,0 +1,50 @@
+# The gateway and two mock providers. Start with: docker compose up --build --wait
+#
+# Switch a mock's behaviour from the host, e.g.:
+#   curl -X POST localhost:9101/_mock/scenario -H "content-type: application/json" \
+#        -d '{"name": "primary_down"}'
+# or start it in one: MOCK_A_SCENARIO=primary_down docker compose up --wait
+
+x-hardening: &hardening
+  read_only: true            # the app never writes to its filesystem
+  tmpfs: [/tmp]
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  restart: unless-stopped
+
+services:
+  gateway:
+    build:
+      context: .
+      target: gateway
+    image: ai-gateway:dev
+    <<: *hardening
+    environment:
+      GATEWAY_ENV: dev
+      GATEWAY_LOG__LEVEL: INFO
+      GATEWAY_MOCK__BASE_URL: http://mock-a:9000/v1
+    ports:
+      - "8000:8000"
+    depends_on:
+      mock-a:
+        condition: service_healthy
+      mock-b:
+        condition: service_healthy
+
+  mock-a: &mock
+    build:
+      context: .
+      target: mock
+    image: ai-gateway-mock:dev
+    <<: *hardening
+    environment:
+      MOCK_SCENARIO: ${MOCK_A_SCENARIO:-healthy}
+    ports:
+      - "9101:9000"
+
+  mock-b:
+    <<: *mock                  # same image and settings as mock-a...
+    environment:               # ...with its own scenario and port
+      MOCK_SCENARIO: ${MOCK_B_SCENARIO:-healthy}
+    ports:
+      - "9102:9000"

@@ -23,6 +23,17 @@ curl http://127.0.0.1:8000/healthz       # {"status":"ok"}
 
 Interactive API docs are at `/docs` (disabled when `GATEWAY_ENV=prod`).
 
+### With Docker
+
+```bash
+docker compose up --build --wait     # gateway on :8000, mock-a on :9101, mock-b on :9102
+curl http://127.0.0.1:8000/healthz
+MOCK_A_SCENARIO=primary_down docker compose up --wait   # start mock-a broken
+docker compose down
+```
+
+The images run as a non-root user on a read-only filesystem. `docker build .` builds the gateway image; the mock is the `mock` target.
+
 ### Mock provider
 
 `mock_provider/` is a fake, OpenAI-compatible LLM provider used by the tests. It needs no API key and its replies are deterministic.

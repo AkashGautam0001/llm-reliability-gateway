@@ -59,3 +59,31 @@ jobs:
 
       - name: Pytest with coverage gate
         run: uv run pytest
+
+  docker:
+    name: Docker image and compose
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build and start the stack
+        run: docker compose up --build --wait --wait-timeout 120
+
+      - name: Gateway answers on its published port
+        run: curl --fail --silent --show-error http://localhost:8000/healthz
+
+      - name: Gateway reaches both mocks over the compose network
+        run: |
+          for host in mock-a mock-b; do
+            docker compose exec -T gateway python -c \
+              "import urllib.request; urllib.request.urlopen('http://$host:9000/healthz', timeout=5)"
+          done
+
+      - name: Container logs
+        if: failure()
+        run: docker compose logs
+
+      - name: Stop the stack
+        if: always()
+        run: docker compose down
