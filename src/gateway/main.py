@@ -7,6 +7,8 @@ from fastapi import FastAPI
 
 from gateway import __version__
 from gateway.api import health
+from gateway.api.middleware import RequestContextMiddleware
+from gateway.core.logging import configure_logging
 from gateway.settings import Settings, get_settings
 
 
@@ -23,6 +25,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Build the app. Tests pass their own ``Settings``; production uses the environment."""
     settings = settings or get_settings()
+    configure_logging(settings.log)
     show_docs = settings.env != "prod"
 
     app = FastAPI(
@@ -35,6 +38,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
     app.include_router(health.router)
+    app.add_middleware(RequestContextMiddleware)
     return app
 
 

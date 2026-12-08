@@ -18,4 +18,10 @@ def test_main_runs_uvicorn_with_settings(monkeypatch: pytest.MonkeyPatch) -> Non
 
     [(app, kwargs)] = calls
     assert isinstance(app, FastAPI)
-    assert kwargs == {"host": "127.0.0.2", "port": 9123, "log_level": "warning"}
+    assert kwargs == {
+        "host": "127.0.0.2",
+        "port": 9123,
+        "log_level": "warning",
+        "log_config": None,
+        "access_log": False,
+    }

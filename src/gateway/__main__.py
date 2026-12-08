@@ -13,6 +13,8 @@ def main() -> None:
         host=settings.server.host,
         port=settings.server.port,
         log_level=settings.log.level.lower(),
+        log_config=None,  # logging is configured by create_app, not by uvicorn
+        access_log=False,  # RequestContextMiddleware writes the access line
     )
 
 
