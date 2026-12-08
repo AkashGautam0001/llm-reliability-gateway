@@ -48,6 +48,17 @@ It can fail on purpose. Per request, with headers:
 | `X-Mock-Chunk-Delay-Ms: 100` | streams only: wait 100 ms before each later chunk |
 | `X-Mock-Cut-After-Chunks: 3` | streams only: drop the connection after 3 events |
 
+Named scenarios set several faults at once:
+
+```bash
+curl -X POST localhost:9000/_mock/scenario -H "content-type: application/json" -d '{"name": "primary_down"}'
+curl localhost:9000/_mock/scenarios          # list them all
+curl -X DELETE localhost:9000/_mock/scenario  # back to healthy
+MOCK_SCENARIO=flaky_30pct uv run uvicorn mock_provider.app:app --port 9000   # start in one
+```
+
+Scenarios: `healthy`, `primary_down`, `flaky_30pct`, `rate_limited`, `slow`, `brownout`, `hanging`, `connection_resets`, `garbage_responses`, `slow_first_token`, `stalled_stream`, `stream_cut`, `outage_recovers`.
+
 Or for every request: `PUT /_mock/faults` with `{"latency_ms": 300, "error_rate": 0.3}`. Add `"recover_after_s": 30` to simulate an outage that ends by itself. `DELETE /_mock/faults` resets. Responses carry `X-Mock-Fault` naming the faults that were injected, and `GET /_mock/stats` counts how streams ended (completed, cut, or cancelled by the client).
 
 ## Development
