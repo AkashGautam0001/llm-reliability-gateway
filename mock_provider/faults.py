@@ -25,6 +25,9 @@ class FaultKind(StrEnum):
     MALFORMED = "malformed"
     RESET = "reset"
     HANG = "hang"
+    SLOW_TTFT = "slow_ttft"
+    CHUNK_DELAY = "chunk_delay"
+    STREAM_CUT = "stream_cut"
 
 
 class FailureMode(StrEnum):
@@ -46,6 +49,12 @@ class FaultConfig(BaseModel):
     failure: FailureMode = FailureMode.STATUS
     error_status: int = Field(default=500, ge=400, le=599)
     retry_after_s: int | None = Field(default=None, ge=0, le=86_400)
+    # Streaming only. The response starts right away; then the first chunk waits
+    # ttft_ms, each later chunk waits chunk_delay_ms, and the connection drops after
+    # cut_after_chunks events (0 = right after the headers).
+    ttft_ms: int = Field(default=0, ge=0, le=600_000)
+    chunk_delay_ms: int = Field(default=0, ge=0, le=600_000)
+    cut_after_chunks: int | None = Field(default=None, ge=0)
     # Only for defaults set with PUT /_mock/faults: the faults switch off this many
     # seconds after being set, like a provider recovering from an outage.
     recover_after_s: float | None = Field(default=None, gt=0)
@@ -60,6 +69,9 @@ FAULT_HEADERS: Mapping[str, str] = {
     "x-mock-failure": "failure",
     "x-mock-status": "error_status",
     "x-mock-retry-after": "retry_after_s",
+    "x-mock-ttft-ms": "ttft_ms",
+    "x-mock-chunk-delay-ms": "chunk_delay_ms",
+    "x-mock-cut-after-chunks": "cut_after_chunks",
 }
 
 # Naming how to fail implies failing: without an explicit rate, these mean "always".
@@ -107,6 +119,33 @@ _FAILURE_KIND = {
     FailureMode.RESET: FaultKind.RESET,
     FailureMode.HANG: FaultKind.HANG,
 }
+
+
+@dataclass(frozen=True)
+class StreamPacing:
+    """How a stream misbehaves once it has started."""
+
+    ttft_s: float = 0.0
+    chunk_delay_s: float = 0.0
+    cut_after: int | None = None
+
+    def kinds(self) -> tuple[FaultKind, ...]:
+        found = []
+        if self.ttft_s:
+            found.append(FaultKind.SLOW_TTFT)
+        if self.chunk_delay_s:
+            found.append(FaultKind.CHUNK_DELAY)
+        if self.cut_after is not None:
+            found.append(FaultKind.STREAM_CUT)
+        return tuple(found)
+
+
+def stream_pacing(config: FaultConfig) -> StreamPacing:
+    return StreamPacing(
+        ttft_s=config.ttft_ms / 1000,
+        chunk_delay_s=config.chunk_delay_ms / 1000,
+        cut_after=config.cut_after_chunks,
+    )
 
 
 @dataclass(frozen=True)

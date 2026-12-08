@@ -22,9 +22,10 @@ from mock_provider.faults import (
     openai_error_body,
     plan_faults,
     recovered,
+    stream_pacing,
 )
 from mock_provider.schemas import ChatCompletionRequest
-from mock_provider.sse import sse_stream
+from mock_provider.sse import StreamStats, encode_chunks, sse_stream
 
 Clock = Callable[[], float]
 FAULT_HEADER = "X-Mock-Fault"
@@ -56,6 +57,7 @@ def create_app(
     app.exception_handler(RequestValidationError)(_invalid_request)
     app.state.fault_defaults = FaultConfig()
     app.state.faults_set_at = monotonic()
+    app.state.stream_stats = StreamStats()
     rng = rng or random.Random()
 
     def current_defaults() -> FaultConfig:
@@ -85,6 +87,17 @@ def create_app(
         config: FaultConfig = app.state.fault_defaults
         return config
 
+    @app.get("/_mock/stats")
+    async def get_stats() -> StreamStats:
+        stats: StreamStats = app.state.stream_stats
+        return stats
+
+    @app.delete("/_mock/stats")
+    async def reset_stats() -> StreamStats:
+        app.state.stream_stats = StreamStats()
+        stats: StreamStats = app.state.stream_stats
+        return stats
+
     # response_model=None: the route returns either a JSON body or a stream, so FastAPI
     # must not try to build one response schema from the union.
     @app.post("/v1/chat/completions", response_model=None)
@@ -96,7 +109,9 @@ def create_app(
                 status_code=400, content=openai_error_body(400, f"Invalid fault header: {exc}")
             )
         plan = plan_faults(config, rng)
-        fault_headers = {FAULT_HEADER: ",".join(plan.kinds)} if plan.kinds else {}
+        pacing = stream_pacing(config)
+        kinds = plan.kinds + (pacing.kinds() if request.stream else ())
+        fault_headers = {FAULT_HEADER: ",".join(kinds)} if kinds else {}
 
         if plan.delay_s:
             await sleep(plan.delay_s)  # asyncio.sleep: other requests keep being served
@@ -109,11 +124,11 @@ def create_app(
             return JSONResponse(
                 complete(request, created=created).model_dump(), headers=fault_headers
             )
+        events = encode_chunks(
+            stream_chunks(request, created=created), with_usage=request.wants_stream_usage()
+        )
         return StreamingResponse(
-            sse_stream(
-                stream_chunks(request, created=created),
-                with_usage=request.wants_stream_usage(),
-            ),
+            sse_stream(events, pacing=pacing, sleep=sleep, stats=app.state.stream_stats),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", **fault_headers},
         )

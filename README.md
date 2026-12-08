@@ -44,8 +44,11 @@ It can fail on purpose. Per request, with headers:
 | `X-Mock-Failure: malformed` | fail with a 200 whose body is broken JSON |
 | `X-Mock-Failure: reset` | fail by dropping the connection mid-response |
 | `X-Mock-Failure: hang` | fail by never answering (until the client disconnects) |
+| `X-Mock-TTFT-Ms: 2000` | streams only: start at once, but wait 2 s before the first chunk |
+| `X-Mock-Chunk-Delay-Ms: 100` | streams only: wait 100 ms before each later chunk |
+| `X-Mock-Cut-After-Chunks: 3` | streams only: drop the connection after 3 events |
 
-Or for every request: `PUT /_mock/faults` with `{"latency_ms": 300, "error_rate": 0.3}`. Add `"recover_after_s": 30` to simulate an outage that ends by itself. `DELETE /_mock/faults` resets. Responses carry `X-Mock-Fault` naming the faults that were injected.
+Or for every request: `PUT /_mock/faults` with `{"latency_ms": 300, "error_rate": 0.3}`. Add `"recover_after_s": 30` to simulate an outage that ends by itself. `DELETE /_mock/faults` resets. Responses carry `X-Mock-Fault` naming the faults that were injected, and `GET /_mock/stats` counts how streams ended (completed, cut, or cancelled by the client).
 
 ## Development
 

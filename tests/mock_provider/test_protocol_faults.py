@@ -1,20 +1,17 @@
 """Protocol-level faults, seen the way a real HTTP client sees them.
 
-Most tests here run against a real Uvicorn server on a free port: over the in-process
-ASGI transport a reset is just a Python exception and client timeouts don't apply.
+Most tests here use the ``live_url`` server from conftest.py.
 """
 
 import contextlib
 import json
 import random
-import threading
 import time
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx2
 import pytest
-import uvicorn
 from fastapi import FastAPI
 
 from mock_provider.app import create_app
@@ -22,23 +19,6 @@ from mock_provider.failures import InjectedConnectionReset
 from mock_provider.faults import FailureMode, FaultConfig, recovered
 
 BODY = {"model": "mock-small", "messages": [{"role": "user", "content": "hi"}]}
-
-
-@pytest.fixture(scope="module")
-def live_url() -> Iterator[str]:
-    """The mock served by a real Uvicorn in a background thread, on a free port."""
-    config = uvicorn.Config(create_app(), host="127.0.0.1", port=0, log_config=None, lifespan="off")
-    server = uvicorn.Server(config)
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
-    deadline = time.monotonic() + 10
-    while not server.started:
-        assert time.monotonic() < deadline, "mock server did not start"
-        time.sleep(0.01)
-    port = server.servers[0].sockets[0].getsockname()[1]
-    yield f"http://127.0.0.1:{port}"
-    server.should_exit = True
-    thread.join(timeout=10)
 
 
 @pytest.fixture
