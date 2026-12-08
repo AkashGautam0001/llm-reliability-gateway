@@ -32,6 +32,17 @@ uv run uvicorn mock_provider.app:app --port 9000
 curl http://127.0.0.1:9000/v1/chat/completions -H "content-type: application/json"   -d '{"model": "mock-small", "messages": [{"role": "user", "content": "hi"}]}'
 ```
 
+It can fail on purpose. Per request, with headers:
+
+| Header | Effect |
+| --- | --- |
+| `X-Mock-Latency-Ms: 300` | wait 300 ms before answering |
+| `X-Mock-Jitter-Ms: 100` | plus a random 0–100 ms |
+| `X-Mock-Status: 503` | answer 503 (always, unless an error rate is also given) |
+| `X-Mock-Error-Rate: 0.3` | fail 30% of requests (with `X-Mock-Status`, or 500) |
+
+Or for every request: `PUT /_mock/faults` with `{"latency_ms": 300, "error_rate": 0.3}`; `DELETE /_mock/faults` resets. Responses carry `X-Mock-Fault` naming the faults that were injected.
+
 ## Development
 
 ```bash

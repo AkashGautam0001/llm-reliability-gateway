@@ -56,7 +56,11 @@ select = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101"]  # assert is how pytest works
+"tests/**" = [
+    "S101",  # assert is how pytest works
+    "S311",  # seeded random.Random makes tests reproducible; nothing here is a secret
+]
+"mock_provider/**" = ["S311"]  # random drives simulated failures, not security
 
 [tool.ruff.lint.isort]
 known-first-party = ["gateway", "mock_provider"]

@@ -3,18 +3,29 @@
 Run it with ``uv run uvicorn mock_provider.app:app --port 9000``.
 """
 
+import asyncio
+import random
 import time
 from collections.abc import Callable
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from mock_provider.completions import complete, stream_chunks
-from mock_provider.schemas import ChatCompletion, ChatCompletionRequest
+from mock_provider.faults import (
+    FaultConfig,
+    InvalidFaultHeaderError,
+    Sleep,
+    config_for_request,
+    openai_error_body,
+    plan_faults,
+)
+from mock_provider.schemas import ChatCompletionRequest
 from mock_provider.sse import sse_stream
 
 Clock = Callable[[], float]
+FAULT_HEADER = "X-Mock-Fault"
 
 
 async def _invalid_request(_: Request, exc: RequestValidationError) -> JSONResponse:
@@ -23,43 +34,76 @@ async def _invalid_request(_: Request, exc: RequestValidationError) -> JSONRespo
         f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}" for error in exc.errors()
     )
     return JSONResponse(
-        status_code=400,
-        content={
-            "error": {
-                "message": f"Invalid request: {problems}",
-                "type": "invalid_request_error",
-                "param": None,
-                "code": None,
-            }
-        },
+        status_code=400, content=openai_error_body(400, f"Invalid request: {problems}")
     )
 
 
-def create_app(clock: Clock = time.time) -> FastAPI:
-    """``clock`` is injectable so tests can pin the ``created`` timestamp."""
+def create_app(
+    clock: Clock = time.time,
+    rng: random.Random | None = None,
+    sleep: Sleep = asyncio.sleep,
+) -> FastAPI:
+    """Everything non-deterministic is injectable: the clock, the randomness and the
+    sleeping. Tests pass a seeded ``Random`` and a sleep that records instead of waiting."""
     app = FastAPI(title="Mock LLM provider", docs_url=None, redoc_url=None)
     app.exception_handler(RequestValidationError)(_invalid_request)
+    app.state.fault_defaults = FaultConfig()
+    rng = rng or random.Random()
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
         return {"status": "ok"}
 
+    @app.get("/_mock/faults")
+    async def get_faults() -> FaultConfig:
+        config: FaultConfig = app.state.fault_defaults
+        return config
+
+    @app.put("/_mock/faults")
+    async def set_faults(config: FaultConfig) -> FaultConfig:
+        app.state.fault_defaults = config
+        return config
+
+    @app.delete("/_mock/faults")
+    async def reset_faults() -> FaultConfig:
+        app.state.fault_defaults = FaultConfig()
+        config: FaultConfig = app.state.fault_defaults
+        return config
+
     # response_model=None: the route returns either a JSON body or a stream, so FastAPI
     # must not try to build one response schema from the union.
     @app.post("/v1/chat/completions", response_model=None)
-    async def chat_completions(
-        request: ChatCompletionRequest,
-    ) -> ChatCompletion | StreamingResponse:
+    async def chat_completions(request: ChatCompletionRequest, http_request: Request) -> Response:
+        try:
+            config = config_for_request(app.state.fault_defaults, http_request.headers)
+        except InvalidFaultHeaderError as exc:
+            return JSONResponse(
+                status_code=400, content=openai_error_body(400, f"Invalid fault header: {exc}")
+            )
+        plan = plan_faults(config, rng)
+        fault_headers = {FAULT_HEADER: ",".join(plan.kinds)} if plan.kinds else {}
+
+        if plan.delay_s:
+            await sleep(plan.delay_s)  # asyncio.sleep: other requests keep being served
+        if plan.error_status is not None:
+            return JSONResponse(
+                status_code=plan.error_status,
+                content=openai_error_body(plan.error_status, "Injected fault."),
+                headers=fault_headers,
+            )
+
         created = int(clock())
         if not request.stream:
-            return complete(request, created=created)
+            return JSONResponse(
+                complete(request, created=created).model_dump(), headers=fault_headers
+            )
         return StreamingResponse(
             sse_stream(
                 stream_chunks(request, created=created),
                 with_usage=request.wants_stream_usage(),
             ),
             media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache"},
+            headers={"Cache-Control": "no-cache", **fault_headers},
         )
 
     return app
