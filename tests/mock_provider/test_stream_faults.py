@@ -13,6 +13,11 @@ from mock_provider.app import create_app
 from mock_provider.faults import FaultConfig, StreamPacing, stream_pacing
 from mock_provider.sse import InjectedStreamCut, StreamStats, sse_stream
 
+# asyncio fires a timer once "now + clock resolution" passes its deadline, so a sleep can
+# end up to one clock tick early: 15.6 ms on Windows. Lower bounds on real elapsed time
+# allow for that; upper bounds stay strict.
+TIMER_SLACK = 0.02
+
 BODY = {"model": "mock-small", "messages": [{"role": "user", "content": "one two"}]}
 STREAM = {**BODY, "stream": True}
 # role, "Mock", " reply", " to:", " one", " two", finish, [DONE]
@@ -79,7 +84,7 @@ async def test_slow_first_token(live: httpx2.AsyncClient) -> None:
     events, arrivals = await read_stream(live, {"X-Mock-TTFT-Ms": "300"})
 
     assert events[-1] == "[DONE]"
-    assert arrivals[0] >= 0.3  # the first event waited...
+    assert arrivals[0] >= 0.3 - TIMER_SLACK  # the first event waited...
     assert arrivals[-1] - arrivals[0] < 0.2  # ...the rest came right after
 
 

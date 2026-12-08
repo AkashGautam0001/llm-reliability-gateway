@@ -18,6 +18,11 @@ from mock_provider.app import create_app
 from mock_provider.failures import InjectedConnectionReset
 from mock_provider.faults import FailureMode, FaultConfig, recovered
 
+# asyncio fires a timer once "now + clock resolution" passes its deadline, so a sleep can
+# end up to one clock tick early: 15.6 ms on Windows. Lower bounds on real elapsed time
+# allow for that; upper bounds stay strict.
+TIMER_SLACK = 0.02
+
 BODY = {"model": "mock-small", "messages": [{"role": "user", "content": "hi"}]}
 
 
@@ -68,7 +73,7 @@ async def test_hang_never_answers_so_the_client_times_out(live: httpx2.AsyncClie
             timeout=httpx2.Timeout(5, read=0.3),
         )
 
-    assert 0.3 <= time.perf_counter() - start < 2
+    assert 0.3 - TIMER_SLACK <= time.perf_counter() - start < 2
 
 
 async def test_server_still_healthy_after_faults(live: httpx2.AsyncClient) -> None:

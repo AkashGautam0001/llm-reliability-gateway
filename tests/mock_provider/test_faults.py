@@ -19,6 +19,11 @@ from mock_provider.faults import (
     plan_faults,
 )
 
+# asyncio fires a timer once "now + clock resolution" passes its deadline, so a sleep can
+# end up to one clock tick early: 15.6 ms on Windows. Lower bounds on real elapsed time
+# allow for that; upper bounds stay strict.
+TIMER_SLACK = 0.02
+
 BODY = {"model": "mock-small", "messages": [{"role": "user", "content": "hi"}]}
 
 
@@ -201,7 +206,7 @@ async def test_slow_requests_do_not_block_each_other() -> None:
         elapsed = time.perf_counter() - start
 
     assert [r.status_code for r in responses] == [200, 200]
-    assert 0.2 <= elapsed < 0.39  # run one after the other, they would take >= 0.4 s
+    assert 0.2 - TIMER_SLACK <= elapsed < 0.39  # one after the other: >= 0.4 s
 
 
 # --- the pure functions -------------------------------------------------------------
