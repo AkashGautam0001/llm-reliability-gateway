@@ -43,6 +43,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         title="AI Gateway",
         version=__version__,
         lifespan=lifespan,
+        # No 307 from /v1/chat/completions/ to /v1/chat/completions: an API should not
+        # bounce a POST (and its body) to another URL. A wrong path is simply a 404.
+        redirect_slashes=False,
         docs_url="/docs" if show_docs else None,
         redoc_url=None,
         openapi_url="/openapi.json" if show_docs else None,

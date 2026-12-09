@@ -54,11 +54,31 @@ async def handle_gateway_error(_: Request, exc: GatewayError) -> JSONResponse:
     return error_response(exc)
 
 
-async def handle_validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
+def _is_json(content_type: str | None) -> bool:
+    media_type = (content_type or "").split(";")[0].strip().lower()
+    return media_type == "application/json" or media_type.endswith("+json")
+
+
+async def handle_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
     """400 naming the failing fields. Input values are never echoed back or logged:
     they may be prompts or secrets. (FastAPI's default 422 response includes them.)"""
+    errors = exc.errors()
+    if any(error["type"] == "json_invalid" for error in errors):
+        return error_response(InvalidRequestError("The request body is not valid JSON."))
+    whole_body = [error for error in errors if tuple(error["loc"]) == ("body",)]
+    if whole_body:
+        # The body as a whole is unusable. Pydantic's messages ("Input should be a valid
+        # dictionary or object to extract fields from") would only confuse a client.
+        if not _is_json(request.headers.get("content-type")):
+            # FastAPI parses only JSON it was told is JSON; anything else arrives as bytes.
+            message = "The request body must be JSON, sent with Content-Type: application/json."
+        elif whole_body[0]["type"] == "missing":
+            message = "The request body is empty."
+        else:
+            message = "The request body must be a JSON object."
+        return error_response(InvalidRequestError(message))
     problems = [
-        f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}" for error in exc.errors()
+        f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}" for error in errors
     ]
     return error_response(InvalidRequestError("Invalid request: " + "; ".join(problems)))
 

@@ -2,32 +2,28 @@
 
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import Field, model_validator
+
+from gateway.schemas.base import StrictModel
 
 # OpenAI's rule for function and participant names.
 NAME_PATTERN = r"^[a-zA-Z0-9_-]{1,64}$"
 
 
-class _Strict(BaseModel):
-    """Unknown fields are an error: a typo like ``"contnet"`` must not be silently dropped."""
-
-    model_config = ConfigDict(extra="forbid")
-
-
 # --- content parts ----------------------------------------------------------------------
 
 
-class TextPart(_Strict):
+class TextPart(StrictModel):
     type: Literal["text"]
     text: str
 
 
-class ImageUrl(_Strict):
+class ImageUrl(StrictModel):
     url: str = Field(description="An https URL or a data: URL with base64 image data.")
     detail: Literal["auto", "low", "high"] = "auto"
 
 
-class ImagePart(_Strict):
+class ImagePart(StrictModel):
     type: Literal["image_url"]
     image_url: ImageUrl
 
@@ -38,14 +34,14 @@ UserContentPart = Annotated[TextPart | ImagePart, Field(discriminator="type")]
 # --- tool calls inside messages ------------------------------------------------------------
 
 
-class FunctionCall(_Strict):
+class FunctionCall(StrictModel):
     name: str = Field(pattern=NAME_PATTERN)
     arguments: str = Field(
         description="JSON-encoded arguments, exactly as the model produced them."
     )
 
 
-class ToolCall(_Strict):
+class ToolCall(StrictModel):
     id: str = Field(min_length=1)
     type: Literal["function"] = "function"
     function: FunctionCall
@@ -54,13 +50,13 @@ class ToolCall(_Strict):
 # --- one model per role -------------------------------------------------------------------
 
 
-class SystemMessage(_Strict):
+class SystemMessage(StrictModel):
     role: Literal["system"]
     content: str | list[TextPart]
     name: str | None = Field(default=None, pattern=NAME_PATTERN)
 
 
-class DeveloperMessage(_Strict):
+class DeveloperMessage(StrictModel):
     """OpenAI's newer name for system instructions on reasoning models."""
 
     role: Literal["developer"]
@@ -68,13 +64,13 @@ class DeveloperMessage(_Strict):
     name: str | None = Field(default=None, pattern=NAME_PATTERN)
 
 
-class UserMessage(_Strict):
+class UserMessage(StrictModel):
     role: Literal["user"]
     content: str | list[UserContentPart]
     name: str | None = Field(default=None, pattern=NAME_PATTERN)
 
 
-class AssistantMessage(_Strict):
+class AssistantMessage(StrictModel):
     """A previous model turn, sent back as conversation history."""
 
     role: Literal["assistant"]
@@ -91,7 +87,7 @@ class AssistantMessage(_Strict):
         return self
 
 
-class ToolMessage(_Strict):
+class ToolMessage(StrictModel):
     """The result of a tool call, answering the assistant's ``tool_calls[].id``."""
 
     role: Literal["tool"]

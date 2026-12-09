@@ -9,17 +9,13 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from gateway.schemas.base import StrictModel
 from gateway.schemas.messages import NAME_PATTERN, Message
-
-
-class _Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
 
 # --- tools ------------------------------------------------------------------------------
 
 
-class FunctionDefinition(_Strict):
+class FunctionDefinition(StrictModel):
     name: str = Field(pattern=NAME_PATTERN)
     description: str | None = None
     parameters: dict[str, Any] | None = Field(
@@ -28,16 +24,16 @@ class FunctionDefinition(_Strict):
     strict: bool | None = None
 
 
-class Tool(_Strict):
+class Tool(StrictModel):
     type: Literal["function"]
     function: FunctionDefinition
 
 
-class NamedFunction(_Strict):
+class NamedFunction(StrictModel):
     name: str = Field(pattern=NAME_PATTERN)
 
 
-class NamedToolChoice(_Strict):
+class NamedToolChoice(StrictModel):
     """Force the model to call this one function."""
 
     type: Literal["function"]
@@ -50,27 +46,29 @@ ToolChoice = Literal["none", "auto", "required"] | NamedToolChoice
 # --- response_format ----------------------------------------------------------------------
 
 
-class TextFormat(_Strict):
+class TextFormat(StrictModel):
     type: Literal["text"]
 
 
-class JsonObjectFormat(_Strict):
+class JsonObjectFormat(StrictModel):
     """The reply must be valid JSON (any shape)."""
 
     type: Literal["json_object"]
 
 
-class JsonSchemaSpec(_Strict):
+class JsonSchemaSpec(StrictModel):
     name: str = Field(pattern=NAME_PATTERN)
     description: str | None = None
     # Named schema_ in Python because BaseModel already has a `schema` attribute.
     schema_: dict[str, Any] | None = Field(default=None, alias="schema")
     strict: bool | None = None
 
-    model_config = ConfigDict(extra="forbid", populate_by_name=True, serialize_by_alias=True)
+    model_config = ConfigDict(
+        extra="forbid", strict=True, populate_by_name=True, serialize_by_alias=True
+    )
 
 
-class JsonSchemaFormat(_Strict):
+class JsonSchemaFormat(StrictModel):
     """The reply must be JSON matching this schema (structured outputs)."""
 
     type: Literal["json_schema"]
@@ -85,11 +83,11 @@ ResponseFormat = Annotated[
 # --- the request -------------------------------------------------------------------------
 
 
-class StreamOptions(_Strict):
+class StreamOptions(StrictModel):
     include_usage: bool = False
 
 
-class ChatCompletionRequest(_Strict):
+class ChatCompletionRequest(StrictModel):
     model: str = Field(min_length=1, description="A gateway model alias, such as `fast`.")
     messages: list[Message] = Field(min_length=1)
 

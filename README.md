@@ -45,6 +45,8 @@ Every response carries `X-Request-Id`. Responses that called a provider also say
 | `X-Attempts` | Upstream calls made for this request |
 | `X-Fallback-Used` | `true` if a provider other than the first one was tried |
 
+Error responses have the body `{"error": {"type", "code", "message", "request_id", "retryable"}}` and an `X-Should-Retry: true|false` header, which the OpenAI SDKs obey: they retry only errors that can succeed on retry.
+
 ### With Docker
 
 ```bash

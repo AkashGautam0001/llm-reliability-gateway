@@ -59,10 +59,14 @@ class GatewayError(Exception):
         )
 
     def headers(self) -> dict[str, str]:
-        if self.retry_after_s is None:
-            return {}
-        # Retry-After takes whole seconds; round up so clients never come back too early.
-        return {"Retry-After": str(max(0, math.ceil(self.retry_after_s)))}
+        # The OpenAI SDKs obey this header before their own status-code rules. Without it
+        # they retry every 5xx and 429, including errors that can never succeed (a spent
+        # budget, a misconfigured provider key), multiplying load for nothing.
+        headers = {"x-should-retry": "true" if self.retryable else "false"}
+        if self.retry_after_s is not None:
+            # Whole seconds only; round up so clients never come back too early.
+            headers["Retry-After"] = str(max(0, math.ceil(self.retry_after_s)))
+        return headers
 
 
 # 4xx: the client must change something before retrying (except where noted).

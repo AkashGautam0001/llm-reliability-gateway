@@ -122,6 +122,13 @@ def test_error_body_is_immutable() -> None:
     assert isinstance(body, ErrorBody)
 
 
+@pytest.mark.parametrize(("error_class", "status", "error_type", "code", "retryable"), TAXONOMY)
+def test_should_retry_header_follows_retryable(
+    error_class: type[GatewayError], status: int, error_type: str, code: str, retryable: bool
+) -> None:
+    assert error_class().headers()["x-should-retry"] == ("true" if retryable else "false")
+
+
 @pytest.mark.parametrize(
     ("retry_after_s", "header"), [(None, None), (0, "0"), (1.2, "2"), (30, "30"), (-5, "0")]
 )
