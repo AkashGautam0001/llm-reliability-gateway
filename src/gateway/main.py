@@ -11,6 +11,7 @@ from gateway.api.errors import register_exception_handlers
 from gateway.api.limits import BodySizeLimitMiddleware
 from gateway.api.middleware import RequestContextMiddleware
 from gateway.core.logging import configure_logging
+from gateway.providers.http import create_http_client
 from gateway.settings import Settings, get_settings
 
 
@@ -21,7 +22,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     Code before ``yield`` runs once at startup, code after it once at shutdown.
     Shared clients (httpx, Redis, the database) are created and closed here.
     """
-    yield
+    settings: Settings = app.state.settings
+    # One pooled client for every upstream call: connections (and their TLS handshakes)
+    # are reused across requests. `async with` closes them all on shutdown.
+    async with create_http_client(settings.http) as http_client:
+        app.state.http_client = http_client
+        yield
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:

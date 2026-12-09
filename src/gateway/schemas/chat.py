@@ -9,7 +9,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from gateway.schemas.messages import NAME_PATTERN, Message, ToolCall
+from gateway.schemas.messages import NAME_PATTERN, Message
 
 
 class _Strict(BaseModel):
@@ -132,10 +132,23 @@ class Usage(BaseModel):
     total_tokens: int = Field(ge=0)
 
 
+# Response-side tool calls are lenient (no name pattern, extra keys allowed): we must never
+# reject a provider's answer by the rules we apply to client input.
+class ResponseFunctionCall(BaseModel):
+    name: str
+    arguments: str
+
+
+class ResponseToolCall(BaseModel):
+    id: str
+    type: Literal["function"] = "function"
+    function: ResponseFunctionCall
+
+
 class ResponseMessage(BaseModel):
     role: Literal["assistant"] = "assistant"
     content: str | None
-    tool_calls: list[ToolCall] | None = None
+    tool_calls: list[ResponseToolCall] | None = None
     refusal: str | None = None
 
 

@@ -159,9 +159,9 @@ def _usage(usage: Usage) -> wire.Usage:
 def to_chat_completion(result: ChatResult, *, id: str, created: int) -> wire.ChatCompletion:
     """``id`` and ``created`` are the gateway's, not the provider's."""
     tool_calls = [
-        wire_msg.ToolCall(
+        wire.ResponseToolCall(
             id=call.id,
-            function=wire_msg.FunctionCall(name=call.name, arguments=call.arguments),
+            function=wire.ResponseFunctionCall(name=call.name, arguments=call.arguments),
         )
         for call in result.tool_calls
     ]

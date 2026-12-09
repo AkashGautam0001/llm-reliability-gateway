@@ -32,9 +32,19 @@ class LimitsSettings(BaseModel):
     max_output_tokens: int = Field(default=16_384, ge=1)
 
 
+class HttpClientSettings(BaseModel):
+    """The one outbound HTTP client shared by every provider adapter."""
+
+    max_connections: int = Field(default=200, ge=1)
+    max_keepalive_connections: int = Field(default=50, ge=0)
+    keepalive_expiry_s: float = Field(default=30.0, gt=0)
+    connect_timeout_s: float = Field(default=5.0, gt=0)
+
+
 class ProviderSettings(BaseModel):
     base_url: AnyHttpUrl
     api_key: SecretStr | None = None
+    # How long to wait for the response (or, when streaming, for each next chunk).
     timeout_s: float = Field(default=30.0, gt=0)
 
 
@@ -71,6 +81,7 @@ class Settings(BaseSettings):
     server: ServerSettings = ServerSettings()
     log: LogSettings = LogSettings()
     limits: LimitsSettings = LimitsSettings()
+    http: HttpClientSettings = HttpClientSettings()
     openai: OpenAISettings = OpenAISettings()
     anthropic: AnthropicSettings = AnthropicSettings()
     mock: MockProviderSettings = MockProviderSettings()
