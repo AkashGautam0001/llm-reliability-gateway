@@ -1,0 +1,17 @@
+{
+  "model": "gpt-4o-mini",
+  "messages": [
+    {"role": "system", "content": "You are a poetic assistant."},
+    {"role": "user", "content": "Compose a poem that explains recursion.", "name": "ada"}
+  ],
+  "temperature": 0.7,
+  "top_p": 1,
+  "max_completion_tokens": 300,
+  "presence_penalty": 0,
+  "frequency_penalty": 0.5,
+  "stop": ["\n\n\n"],
+  "seed": 42,
+  "n": 1,
+  "user": "user-1234",
+  "metadata": {"team": "docs"}
+}
