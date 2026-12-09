@@ -81,6 +81,21 @@ class RequestTooLargeError(InvalidRequestError):
     default_message = "The request body is too large."
 
 
+class TooManyMessagesError(InvalidRequestError):
+    code = "too_many_messages"
+    default_message = "The request has too many messages."
+
+
+class ContentTooLongError(InvalidRequestError):
+    code = "content_too_long"
+    default_message = "The messages contain too much text."
+
+
+class MaxTokensTooLargeError(InvalidRequestError):
+    code = "max_tokens_too_large"
+    default_message = "The requested output token limit is too large."
+
+
 class AuthenticationError(GatewayError):
     status = 401
     error_type = "authentication_error"

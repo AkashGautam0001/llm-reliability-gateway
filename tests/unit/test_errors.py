@@ -7,6 +7,15 @@ from gateway.core.errors import ErrorBody, GatewayError
 TAXONOMY: list[tuple[type[GatewayError], int, str, str, bool]] = [
     (errors.InvalidRequestError, 400, "invalid_request_error", "invalid_request", False),
     (errors.RequestTooLargeError, 413, "invalid_request_error", "request_too_large", False),
+    (errors.TooManyMessagesError, 400, "invalid_request_error", "too_many_messages", False),
+    (errors.ContentTooLongError, 400, "invalid_request_error", "content_too_long", False),
+    (
+        errors.MaxTokensTooLargeError,
+        400,
+        "invalid_request_error",
+        "max_tokens_too_large",
+        False,
+    ),
     (errors.MethodNotAllowedError, 405, "invalid_request_error", "method_not_allowed", False),
     (errors.AuthenticationError, 401, "authentication_error", "invalid_api_key", False),
     (errors.PermissionDeniedError, 403, "permission_error", "permission_denied", False),

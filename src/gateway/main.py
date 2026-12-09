@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from gateway import __version__
 from gateway.api import health
 from gateway.api.errors import register_exception_handlers
+from gateway.api.limits import BodySizeLimitMiddleware
 from gateway.api.middleware import RequestContextMiddleware
 from gateway.core.logging import configure_logging
 from gateway.settings import Settings, get_settings
@@ -40,6 +41,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     register_exception_handlers(app)
     app.include_router(health.router)
+    # The last middleware added runs first. The body limit sits inside the request
+    # context, so its 413 still carries a request id and gets an access-log line.
+    app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.limits.max_body_bytes)
     app.add_middleware(RequestContextMiddleware)
     return app
 

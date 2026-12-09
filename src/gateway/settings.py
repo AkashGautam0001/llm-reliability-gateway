@@ -20,6 +20,18 @@ class LogSettings(BaseModel):
     json_output: bool = True
 
 
+class LimitsSettings(BaseModel):
+    """Defensive caps on what one request may ask for. Checked before any work is done."""
+
+    # Base64 images make bodies big: 4 MiB fits a few photos but not an abuse-sized upload.
+    max_body_bytes: int = Field(default=4 * 1024 * 1024, ge=1)
+    max_messages: int = Field(default=256, ge=1)
+    # Characters of text across all messages (and tool-call arguments), not tokens:
+    # counting is free and needs no tokenizer. 400k characters is roughly 100k tokens.
+    max_content_chars: int = Field(default=400_000, ge=1)
+    max_output_tokens: int = Field(default=16_384, ge=1)
+
+
 class ProviderSettings(BaseModel):
     base_url: AnyHttpUrl
     api_key: SecretStr | None = None
@@ -58,6 +70,7 @@ class Settings(BaseSettings):
     env: Environment = "dev"
     server: ServerSettings = ServerSettings()
     log: LogSettings = LogSettings()
+    limits: LimitsSettings = LimitsSettings()
     openai: OpenAISettings = OpenAISettings()
     anthropic: AnthropicSettings = AnthropicSettings()
     mock: MockProviderSettings = MockProviderSettings()
