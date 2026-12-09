@@ -6,12 +6,13 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from gateway import __version__
-from gateway.api import health
+from gateway.api import chat, health
 from gateway.api.errors import register_exception_handlers
 from gateway.api.limits import BodySizeLimitMiddleware
 from gateway.api.middleware import RequestContextMiddleware
 from gateway.core.logging import configure_logging
 from gateway.providers.http import create_http_client
+from gateway.providers.mock import MockProvider
 from gateway.settings import Settings, get_settings
 
 
@@ -27,6 +28,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # are reused across requests. `async with` closes them all on shutdown.
     async with create_http_client(settings.http) as http_client:
         app.state.http_client = http_client
+        # Adapters by name. The router (T24) will choose among them; for now only the mock.
+        app.state.providers = {"mock": MockProvider(http_client, settings.mock)}
         yield
 
 
@@ -47,6 +50,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     register_exception_handlers(app)
     app.include_router(health.router)
+    app.include_router(chat.router)
     # The last middleware added runs first. The body limit sits inside the request
     # context, so its 413 still carries a request id and gets an access-log line.
     app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.limits.max_body_bytes)

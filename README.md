@@ -23,6 +23,19 @@ curl http://127.0.0.1:8000/healthz       # {"status":"ok"}
 
 Interactive API docs are at `/docs` (disabled when `GATEWAY_ENV=prod`).
 
+### A chat completion through the gateway
+
+For now every model alias is served by the mock provider, so start it first (see [Mock provider](#mock-provider)):
+
+```bash
+uv run uvicorn mock_provider.app:app --port 9000      # terminal 1
+uv run python -m gateway                              # terminal 2 (GATEWAY_MOCK__BASE_URL defaults to :9000)
+curl http://127.0.0.1:8000/v1/chat/completions -H "content-type: application/json" \
+  -d '{"model": "fast", "messages": [{"role": "user", "content": "hello"}]}'
+```
+
+Any OpenAI SDK works too: point its `base_url` at `http://127.0.0.1:8000/v1`. Streaming (`stream=true`) is not supported yet.
+
 ### With Docker
 
 ```bash

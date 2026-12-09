@@ -1,5 +1,7 @@
 """Turn every failure into the same JSON envelope: {"error": {type, code, message, ...}}."""
 
+from typing import assert_never
+
 import structlog
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -9,6 +11,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from gateway.core.context import get_request_id
 from gateway.core.errors import (
     ConflictError,
+    ContentPolicyError,
     GatewayError,
     InternalError,
     InvalidRequestError,
@@ -16,8 +19,12 @@ from gateway.core.errors import (
     NotFoundError,
     RateLimitedError,
     RequestTooLargeError,
+    UpstreamError,
+    UpstreamRateLimitedError,
+    UpstreamTimeoutError,
 )
 from gateway.core.logging import get_logger
+from gateway.domain import ErrorCategory, ProviderError
 
 log = get_logger("gateway.errors")
 
@@ -66,9 +73,46 @@ async def handle_http_exception(_: Request, exc: StarletteHTTPException) -> JSON
     return response
 
 
+def gateway_error_for(error: ProviderError) -> GatewayError:
+    """The error the client sees for a provider failure.
+
+    The provider's own message is never passed on: it can name upstream models, accounts
+    or internals. It goes to the logs (see ``handle_provider_error``).
+    """
+    match error.category:
+        case ErrorCategory.TIMEOUT:
+            return UpstreamTimeoutError()
+        case ErrorCategory.CONNECTION | ErrorCategory.SERVER | ErrorCategory.MALFORMED:
+            return UpstreamError()
+        case ErrorCategory.RATE_LIMITED:
+            return UpstreamRateLimitedError(retry_after_s=error.retry_after_s)
+        case ErrorCategory.BAD_REQUEST:
+            # Our schema and limits passed it, the provider didn't (e.g. context too long).
+            return InvalidRequestError("The upstream provider rejected the request as invalid.")
+        case ErrorCategory.CONTENT_POLICY:
+            return ContentPolicyError()
+        case ErrorCategory.AUTH:
+            # Our provider key is wrong: a gateway misconfiguration, not the client's fault.
+            return InternalError()
+        case _:
+            assert_never(error.category)
+
+
+async def handle_provider_error(_: Request, exc: ProviderError) -> JSONResponse:
+    log.warning(
+        "provider_error",
+        provider=exc.provider,
+        category=exc.category.value,
+        upstream_status=exc.status,
+        detail=exc.message,
+    )
+    return error_response(gateway_error_for(exc))
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     """Unhandled exceptions are not handled here but in RequestContextMiddleware: Starlette
     runs its catch-all handler outside our middleware, where the request id is gone."""
     app.exception_handler(GatewayError)(handle_gateway_error)
+    app.exception_handler(ProviderError)(handle_provider_error)
     app.exception_handler(RequestValidationError)(handle_validation_error)
     app.exception_handler(StarletteHTTPException)(handle_http_exception)

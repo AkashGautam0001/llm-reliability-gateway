@@ -12,5 +12,10 @@ def new_request_id() -> str:
     return uuid.uuid4().hex
 
 
+def new_completion_id() -> str:
+    """The gateway's id for a completion, in OpenAI's ``chatcmpl-`` format."""
+    return f"chatcmpl-{uuid.uuid4().hex}"
+
+
 def is_valid_request_id(value: str) -> bool:
     return _SAFE_REQUEST_ID.fullmatch(value) is not None

@@ -96,6 +96,11 @@ class MaxTokensTooLargeError(InvalidRequestError):
     default_message = "The requested output token limit is too large."
 
 
+class ContentPolicyError(InvalidRequestError):
+    code = "content_policy_violation"
+    default_message = "The provider refused this request under its content policy."
+
+
 class AuthenticationError(GatewayError):
     status = 401
     error_type = "authentication_error"
@@ -166,7 +171,7 @@ class UpstreamError(GatewayError):
     status = 502
     code = "upstream_error"
     retryable = True
-    default_message = "The upstream provider returned an invalid response."
+    default_message = "The upstream provider failed to answer. Retry later."
 
 
 class ServiceUnavailableError(GatewayError):
@@ -179,6 +184,13 @@ class ServiceUnavailableError(GatewayError):
 class OverloadedError(ServiceUnavailableError):
     code = "overloaded"
     default_message = "The gateway is overloaded. Retry later."
+
+
+class UpstreamRateLimitedError(ServiceUnavailableError):
+    """The provider is rate-limiting *us*. Not a 429: the client is within its own limits."""
+
+    code = "upstream_rate_limited"
+    default_message = "The upstream provider is rate-limiting the gateway. Retry later."
 
 
 class AllProvidersUnavailableError(ServiceUnavailableError):
