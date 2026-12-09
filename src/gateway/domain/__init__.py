@@ -1,0 +1,46 @@
+"""Provider-neutral types. This package imports nothing else from ``gateway``."""
+
+from gateway.domain.chat import (
+    ChatChunk,
+    ChatRequest,
+    ChatResult,
+    ContentPart,
+    FinishReason,
+    ForcedTool,
+    ImagePart,
+    JsonObjectFormat,
+    JsonSchemaFormat,
+    Message,
+    ResponseFormat,
+    Role,
+    TextPart,
+    ToolCall,
+    ToolCallDelta,
+    ToolChoice,
+    ToolSpec,
+    Usage,
+)
+from gateway.domain.errors import ErrorCategory, ProviderError
+
+__all__ = [
+    "ChatChunk",
+    "ChatRequest",
+    "ChatResult",
+    "ContentPart",
+    "ErrorCategory",
+    "FinishReason",
+    "ForcedTool",
+    "ImagePart",
+    "JsonObjectFormat",
+    "JsonSchemaFormat",
+    "Message",
+    "ProviderError",
+    "ResponseFormat",
+    "Role",
+    "TextPart",
+    "ToolCall",
+    "ToolCallDelta",
+    "ToolChoice",
+    "ToolSpec",
+    "Usage",
+]
