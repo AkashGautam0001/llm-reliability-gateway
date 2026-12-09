@@ -4,6 +4,7 @@ from typing import Annotated
 
 from fastapi import Depends, Request
 
+from gateway.core.context import RequestContext, current_request_context
 from gateway.providers import Provider
 from gateway.settings import Settings
 
@@ -28,3 +29,15 @@ async def get_provider(request: Request) -> Provider:
 
 
 ProviderDep = Annotated[Provider, Depends(get_provider)]
+
+
+async def request_context() -> RequestContext:
+    """This request's context, created by ``RequestContextMiddleware``."""
+    context = current_request_context()
+    if context is None:  # only if the middleware was not installed
+        msg = "RequestContextMiddleware is not installed"
+        raise RuntimeError(msg)
+    return context
+
+
+RequestContextDep = Annotated[RequestContext, Depends(request_context)]

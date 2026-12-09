@@ -17,8 +17,6 @@ from gateway.api.chat import MOCK_MODEL
 from gateway.api.dependencies import get_provider
 from gateway.api.errors import gateway_error_for
 from gateway.domain import (
-    ChatChunk,
-    ChatRequest,
     ChatResult,
     ErrorCategory,
     FinishReason,
@@ -27,39 +25,13 @@ from gateway.domain import (
     Usage,
 )
 from gateway.settings import LimitsSettings, MockProviderSettings, Settings
+from tests.fakes import FakeProvider
 
 URL = "/v1/chat/completions"
 
 
 def chat(**extra: Any) -> dict[str, Any]:
     return {"model": "fast", "messages": [{"role": "user", "content": "hi"}], **extra}
-
-
-class FakeProvider:
-    """Records each call; returns ``result`` or raises ``error``."""
-
-    def __init__(self, result: ChatResult | None = None, error: ProviderError | None = None):
-        self.result = result or ChatResult(
-            model="mock-small-v1",
-            content="Hello from the fake.",
-            finish_reason=FinishReason.STOP,
-            usage=Usage(5, 4),
-        )
-        self.error = error
-        self.calls: list[tuple[ChatRequest, str]] = []
-
-    @property
-    def name(self) -> str:
-        return "fake"
-
-    async def complete(self, request: ChatRequest, *, model: str) -> ChatResult:
-        self.calls.append((request, model))
-        if self.error is not None:
-            raise self.error
-        return self.result
-
-    def stream(self, request: ChatRequest, *, model: str) -> AsyncIterator[ChatChunk]:
-        raise NotImplementedError
 
 
 @pytest.fixture
@@ -305,6 +277,17 @@ class TestEndToEnd:
         assert completion.choices[0].finish_reason == "stop"
         assert completion.usage is not None
         assert completion.usage.total_tokens > 0
+
+    async def test_sdk_can_read_the_gateway_headers(self, sdk: openai.AsyncOpenAI) -> None:
+        raw = await sdk.chat.completions.with_raw_response.create(
+            model="fast", messages=[{"role": "user", "content": "hi"}]
+        )
+
+        assert raw.headers["x-gateway-provider"] == "mock"
+        assert raw.headers["x-gateway-model"] == "mock-small"
+        assert raw.headers["x-attempts"] == "1"
+        assert raw.headers["x-fallback-used"] == "false"
+        assert raw.parse().choices[0].message.content
 
     async def test_upstream_outage_reaches_the_sdk_as_a_502(
         self, sdk: openai.AsyncOpenAI, scenario: httpx2.AsyncClient

@@ -7,11 +7,9 @@ from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from gateway.api.errors import internal_error_response
-from gateway.core.context import request_id_var
+from gateway.core.context import REQUEST_ID_HEADER, RequestContext, request_context_var
 from gateway.core.ids import is_valid_request_id, new_request_id
 from gateway.core.logging import get_logger
-
-REQUEST_ID_HEADER = "x-request-id"
 
 access_log = get_logger("gateway.access")
 error_log = get_logger("gateway.errors")
@@ -43,7 +41,8 @@ class RequestContextMiddleware:
 
         structlog.contextvars.clear_contextvars()
         structlog.contextvars.bind_contextvars(request_id=request_id)
-        token = request_id_var.set(request_id)
+        context = RequestContext(request_id=request_id)
+        token = request_context_var.set(context)
 
         status = 500
         response_started = False
@@ -54,7 +53,10 @@ class RequestContextMiddleware:
             if message["type"] == "http.response.start":
                 status = message["status"]
                 response_started = True
-                MutableHeaders(scope=message)[REQUEST_ID_HEADER] = request_id
+                # Read the context now, as late as possible: whatever was recorded
+                # before the response started is reported. (Once headers are sent, they
+                # can't change: a streamed response reports the state at its first byte.)
+                MutableHeaders(scope=message).update(context.response_headers())
             await send(message)
 
         try:
@@ -75,6 +77,7 @@ class RequestContextMiddleware:
                 path=scope["path"],
                 status=status,
                 latency_ms=latency_ms,
+                **context.log_fields(),
             )
-            request_id_var.reset(token)
+            request_context_var.reset(token)
             structlog.contextvars.clear_contextvars()

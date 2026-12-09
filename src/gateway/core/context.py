@@ -1,11 +1,83 @@
-"""Per-request context that follows the request through every await."""
+"""Per-request context that follows the request through every await.
+
+``RequestContextMiddleware`` creates one ``RequestContext`` per request and puts it in a
+``ContextVar``. Code anywhere in the request (routes, the executor, adapters) can read it
+and record what happened; the middleware turns it into response headers and the
+access-log line when the response starts.
+"""
 
 from contextvars import ContextVar
+from dataclasses import dataclass, field
+
+REQUEST_ID_HEADER = "x-request-id"
+PROVIDER_HEADER = "x-gateway-provider"
+MODEL_HEADER = "x-gateway-model"
+ATTEMPTS_HEADER = "x-attempts"
+FALLBACK_HEADER = "x-fallback-used"
+
+
+@dataclass(slots=True)
+class RequestContext:
+    """What the gateway did to serve one request.
+
+    Deliberately mutable, unlike the domain types: it is filled in *while* the request is
+    handled. It is safe because each request has its own instance, reachable only through
+    its own task's ContextVar.
+
+    It is one mutable object in the ContextVar, not several ContextVars set as we go:
+    ``var.set()`` inside a copied context (a thread-pool dependency, a child task) is
+    invisible to the middleware, but changes to a shared object are visible everywhere.
+    """
+
+    request_id: str
+    provider: str | None = None  # the provider of the latest attempt
+    model: str | None = None  # the provider model of the latest attempt
+    attempts: int = 0
+    fallback_used: bool = False
+    _first_provider: str | None = field(default=None, repr=False)
+
+    def record_attempt(self, provider: str, model: str) -> None:
+        """Call just before each upstream call, so a failed attempt is reported too."""
+        if self.attempts == 0:
+            self._first_provider = provider
+        elif provider != self._first_provider:
+            self.fallback_used = True
+        self.attempts += 1
+        self.provider = provider
+        self.model = model
+
+    def response_headers(self) -> dict[str, str]:
+        headers = {REQUEST_ID_HEADER: self.request_id}
+        if self.attempts:  # nothing was called upstream: no gateway headers to report
+            headers[ATTEMPTS_HEADER] = str(self.attempts)
+            headers[FALLBACK_HEADER] = "true" if self.fallback_used else "false"
+        if self.provider is not None:
+            headers[PROVIDER_HEADER] = self.provider
+        if self.model is not None:
+            headers[MODEL_HEADER] = self.model
+        return headers
+
+    def log_fields(self) -> dict[str, str | int | bool]:
+        """Extra fields for the access-log line."""
+        if not self.attempts:
+            return {}
+        return {
+            "provider": self.provider or "",
+            "model": self.model or "",
+            "attempts": self.attempts,
+            "fallback_used": self.fallback_used,
+        }
+
 
 # Each request runs in its own asyncio task, and every task gets its own copy of the
-# context, so concurrent requests never see each other's id.
-request_id_var: ContextVar[str | None] = ContextVar("request_id", default=None)
+# context, so concurrent requests never see each other's RequestContext.
+request_context_var: ContextVar[RequestContext | None] = ContextVar("request_context", default=None)
+
+
+def current_request_context() -> RequestContext | None:
+    return request_context_var.get()
 
 
 def get_request_id() -> str | None:
-    return request_id_var.get()
+    context = request_context_var.get()
+    return None if context is None else context.request_id

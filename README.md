@@ -36,6 +36,15 @@ curl http://127.0.0.1:8000/v1/chat/completions -H "content-type: application/jso
 
 Any OpenAI SDK works too: point its `base_url` at `http://127.0.0.1:8000/v1`. Streaming (`stream=true`) is not supported yet.
 
+Every response carries `X-Request-Id`. Responses that called a provider also say how they were served:
+
+| Header | Meaning |
+| --- | --- |
+| `X-Gateway-Provider` | The provider of the last attempt, e.g. `mock` |
+| `X-Gateway-Model` | The provider model of the last attempt |
+| `X-Attempts` | Upstream calls made for this request |
+| `X-Fallback-Used` | `true` if a provider other than the first one was tried |
+
 ### With Docker
 
 ```bash

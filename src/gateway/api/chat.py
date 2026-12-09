@@ -5,7 +5,7 @@ import time
 from fastapi import APIRouter
 
 from gateway.api.convert import to_chat_completion, to_domain
-from gateway.api.dependencies import ProviderDep
+from gateway.api.dependencies import ProviderDep, RequestContextDep
 from gateway.api.limits import LimitedChatRequest
 from gateway.core.errors import InvalidRequestError
 from gateway.core.ids import new_completion_id
@@ -18,7 +18,9 @@ MOCK_MODEL = "mock-small"
 
 
 @router.post("/v1/chat/completions")
-async def create_chat_completion(body: LimitedChatRequest, provider: ProviderDep) -> ChatCompletion:
+async def create_chat_completion(
+    body: LimitedChatRequest, provider: ProviderDep, context: RequestContextDep
+) -> ChatCompletion:
     """Create a chat completion.
 
     By the time this runs, FastAPI has validated the body against the schema, the limits
@@ -28,5 +30,7 @@ async def create_chat_completion(body: LimitedChatRequest, provider: ProviderDep
     if body.stream:
         raise InvalidRequestError("Streaming (stream=true) is not supported yet.")
 
+    # Recorded before the call, so a failed attempt still shows in the headers.
+    context.record_attempt(provider.name, MOCK_MODEL)
     result = await provider.complete(to_domain(body), model=MOCK_MODEL)
     return to_chat_completion(result, id=new_completion_id(), created=int(time.time()))
