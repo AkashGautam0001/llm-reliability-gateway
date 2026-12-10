@@ -1,0 +1,37 @@
+# Routing config: which provider and model serve each model alias.
+#
+# Clients call an alias ("fast", "smart"); the gateway picks the candidates below.
+# Every value is validated at startup; a config with any problem is rejected whole.
+# Durations are in seconds. Bump `version` on every change.
+
+version: 1
+
+aliases:
+  fast:
+    strategy: failover          # try candidates in the order listed
+    candidates:
+      - provider: mock
+        model: mock-small
+        timeouts: { connect_s: 3, ttft_s: 5, idle_s: 10, total_s: 30 }
+
+  smart:
+    strategy: weighted_failover # pick the first by weight; the others are fallbacks
+    candidates:
+      - { provider: mock, model: mock-large, weight: 90 }
+      - { provider: mock, model: mock-small, weight: 10 }
+
+cache:                          # per alias; an alias not listed here is not cached
+  fast: { enabled: true, ttl_s: 3600 }
+
+retry:
+  max_attempts: 3               # per request, across all candidates
+  base_s: 0.2                   # backoff: random(0, min(cap_s, base_s * 2^attempt))
+  cap_s: 3.0
+  budget_ratio: 0.1             # retries may add at most 10% on top of first attempts
+
+breaker:
+  window: 20                    # judge the last 20 calls to a candidate
+  min_calls: 10
+  failure_rate: 0.5             # open above 50% failures
+  cooldown_s: 20
+  half_open_probes: 2

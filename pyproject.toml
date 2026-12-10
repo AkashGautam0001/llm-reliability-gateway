@@ -14,6 +14,7 @@ dependencies = [
     "fastapi>=0.165.2",
     "httpx2>=2.18.1",
     "pydantic-settings>=2.16.4",
+    "pyyaml>=6.0.2",
     "structlog>=26.1.0",
     "uvicorn[standard]>=0.56.0",
 ]
@@ -34,6 +35,7 @@ dev = [
     "pytest-asyncio>=1.5.0",
     "pytest-cov>=7.1.0",
     "ruff>=0.17.6",
+    "types-pyyaml>=6.0.12.20261206",
 ]
 
 [tool.ruff]
