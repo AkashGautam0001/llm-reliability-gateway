@@ -1,5 +1,5 @@
 [project]
-name = "ai-gateway"
+name = "llm-reliability-gateway"
 version = "0.1.0"
 description = "A resilient, OpenAI-compatible gateway for multiple LLM providers with fallback, limits, budgets, caching and cost tracking."
 readme = "README.md"

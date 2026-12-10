@@ -17,7 +17,7 @@ services:
     build:
       context: .
       target: gateway
-    image: ai-gateway:dev
+    image: llm-reliability-gateway:dev
     <<: *hardening
     environment:
       GATEWAY_ENV: dev
@@ -35,7 +35,7 @@ services:
     build:
       context: .
       target: mock
-    image: ai-gateway-mock:dev
+    image: llm-reliability-gateway-mock:dev
     <<: *hardening
     environment:
       MOCK_SCENARIO: ${MOCK_A_SCENARIO:-healthy}
