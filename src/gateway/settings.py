@@ -60,6 +60,11 @@ class OpenAISettings(ProviderSettings):
 
 class AnthropicSettings(ProviderSettings):
     base_url: AnyHttpUrl = AnyHttpUrl("https://api.anthropic.com/v1")
+    # The API version we were written against (sent as `anthropic-version`). Anthropic
+    # changes behaviour only under a new version, so pinning it keeps responses stable.
+    version: str = "2023-06-01"
+    # Anthropic requires max_tokens; OpenAI clients often leave it out.
+    default_max_tokens: int = Field(default=4096, ge=1)
 
 
 class MockProviderSettings(ProviderSettings):

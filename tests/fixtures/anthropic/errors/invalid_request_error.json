@@ -1,0 +1,15 @@
+{
+  "status": 400,
+  "headers": {
+    "content-type": "application/json",
+    "request-id": "req_011CSinvalidreque"
+  },
+  "body": {
+    "type": "error",
+    "error": {
+      "type": "invalid_request_error",
+      "message": "messages.1.content.0.tool_result: unexpected `tool_use_id` found in `tool_result` blocks"
+    },
+    "request_id": "req_011CSinvalidreque"
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "status": 500,
+  "headers": {
+    "content-type": "application/json",
+    "request-id": "req_011CSapierror"
+  },
+  "body": {
+    "type": "error",
+    "error": {
+      "type": "api_error",
+      "message": "Internal server error"
+    },
+    "request_id": "req_011CSapierror"
+  }
+}

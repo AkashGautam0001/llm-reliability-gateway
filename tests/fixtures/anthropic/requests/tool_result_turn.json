@@ -1,0 +1,55 @@
+{
+  "model": "claude-sonnet-5-5",
+  "max_tokens": 4096,
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "What's the weather like in Boston today?"
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "tool_use",
+          "id": "call_abc123",
+          "name": "get_current_weather",
+          "input": {
+            "location": "Boston, MA"
+          }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "tool_result",
+          "tool_use_id": "call_abc123",
+          "content": "{\"temperature\": 22, \"unit\": \"celsius\"}"
+        }
+      ]
+    }
+  ],
+  "tools": [
+    {
+      "name": "get_current_weather",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "location": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  ],
+  "tool_choice": {
+    "type": "tool",
+    "name": "get_current_weather"
+  }
+}

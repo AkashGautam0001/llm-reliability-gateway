@@ -1,0 +1,17 @@
+{
+  "status": 429,
+  "headers": {
+    "content-type": "application/json",
+    "request-id": "req_011CSratelimiterr",
+    "retry-after": "7",
+    "anthropic-ratelimit-requests-remaining": "0"
+  },
+  "body": {
+    "type": "error",
+    "error": {
+      "type": "rate_limit_error",
+      "message": "This request would exceed the rate limit for your organization of 50 requests per minute."
+    },
+    "request_id": "req_011CSratelimiterr"
+  }
+}

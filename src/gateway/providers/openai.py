@@ -8,12 +8,9 @@ OpenAI's codes: ``insufficient_quota``, ``content_policy_violation``, ``retry-af
 
 import httpx2
 
+from gateway.providers.base import MissingAPIKeyError
 from gateway.providers.openai_compat import OpenAICompatibleProvider
 from gateway.settings import OpenAISettings
-
-
-class MissingAPIKeyError(ValueError):
-    pass
 
 
 class OpenAIProvider(OpenAICompatibleProvider):

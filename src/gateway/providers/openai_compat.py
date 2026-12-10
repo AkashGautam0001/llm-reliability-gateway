@@ -249,8 +249,9 @@ def _category_for_status(status: int, code: str | None) -> ErrorCategory:
             # fix it, so it is not RATE_LIMITED; like a bad key, it is ours to fix.
             return ErrorCategory.AUTH
         return ErrorCategory.RATE_LIMITED
-    if status in (401, 403):
-        return ErrorCategory.AUTH  # our provider key: the client can't fix this
+    if status in (401, 402, 403):
+        # Our key or our billing (402): the client can't fix it, and waiting won't.
+        return ErrorCategory.AUTH
     if status == 408:
         return ErrorCategory.TIMEOUT
     if status >= 500:
@@ -263,8 +264,13 @@ def _category_for_status(status: int, code: str | None) -> ErrorCategory:
     return ErrorCategory.MALFORMED
 
 
-def error_from_response(response: httpx2.Response, *, provider: str) -> ProviderError:
-    """A ``ProviderError`` for a non-2xx response."""
+def error_from_response(
+    response: httpx2.Response, *, provider: str, request_id_header: str = "x-request-id"
+) -> ProviderError:
+    """A ``ProviderError`` for a non-2xx response.
+
+    Also used for upstreams with OpenAI-*like* errors: any body with ``error.message``
+    (Anthropic's has one), and the request id under whichever header they use."""
     message, code = _error_details(response)
     return ProviderError(
         _category_for_status(response.status_code, code),
@@ -272,7 +278,7 @@ def error_from_response(response: httpx2.Response, *, provider: str) -> Provider
         provider=provider,
         status=response.status_code,
         retry_after_s=retry_after_from(response.headers),
-        upstream_request_id=response.headers.get("x-request-id"),
+        upstream_request_id=response.headers.get(request_id_header),
     )
 
 

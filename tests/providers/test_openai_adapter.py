@@ -27,47 +27,28 @@ from gateway.domain import (
     TextPart,
 )
 from gateway.main import create_app
-from gateway.providers import Provider
-from gateway.providers.openai import MissingAPIKeyError, OpenAIProvider
+from gateway.providers import MissingAPIKeyError, Provider
+from gateway.providers.openai import OpenAIProvider
 from gateway.providers.openai_compat import retry_after_from
 from gateway.settings import OpenAISettings, Settings
+from tests.replay import FIXTURES as REPLAY_FIXTURES
+from tests.replay import Replay
 
-FIXTURES = Path(__file__).parents[1] / "fixtures" / "openai"
+FIXTURES = REPLAY_FIXTURES / "openai"
 KEY = "sk-test-0123456789abcdef"
 SETTINGS = OpenAISettings(api_key=SecretStr(KEY))
 REQUEST = ChatRequest(model="fast", messages=(Message(role=Role.USER, content=(TextPart("hi"),)),))
 
 
-class Replay:
-    """A transport handler that answers every request with one recorded response."""
-
-    def __init__(self, fixture: str) -> None:
-        self.recorded = json.loads((FIXTURES / fixture).read_text(encoding="utf-8"))
-        self.requests: list[httpx2.Request] = []
-
-    def __call__(self, request: httpx2.Request) -> httpx2.Response:
-        self.requests.append(request)
-        if "status" in self.recorded:
-            content = (
-                json.dumps(self.recorded["body"]).encode()
-                if "body" in self.recorded
-                else self.recorded["text"].encode()
-            )
-            return httpx2.Response(
-                self.recorded["status"], headers=self.recorded["headers"], content=content
-            )
-        return httpx2.Response(200, json=self.recorded, headers={"x-request-id": "req_ok"})
-
-
 async def call(replay: Replay, settings: OpenAISettings = SETTINGS) -> Any:
-    async with httpx2.AsyncClient(transport=httpx2.MockTransport(replay)) as client:
+    async with replay.client() as client:
         provider: Provider = OpenAIProvider(client, settings)  # checked by mypy as a Provider
         return await provider.complete(REQUEST, model="gpt-4o-mini")
 
 
 async def fails(fixture: str) -> ProviderError:
     with pytest.raises(ProviderError) as exc_info:
-        await call(Replay(fixture))
+        await call(Replay(FIXTURES / fixture))
     return exc_info.value
 
 
@@ -83,7 +64,7 @@ def test_a_key_is_required(key: str | None) -> None:
 
 
 async def test_what_is_sent() -> None:
-    replay = Replay("responses/completion.json")
+    replay = Replay(FIXTURES / "responses/completion.json")
 
     await call(replay)
 
@@ -99,7 +80,7 @@ async def test_what_is_sent() -> None:
 
 
 async def test_organization_project_and_base_url() -> None:
-    replay = Replay("responses/completion.json")
+    replay = Replay(FIXTURES / "responses/completion.json")
     settings = OpenAISettings(
         api_key=SecretStr(KEY),
         organization="org-abc",
@@ -127,7 +108,7 @@ def test_name_and_streaming_stub() -> None:
 
 
 async def test_completion() -> None:
-    result = await call(Replay("responses/completion.json"))
+    result = await call(Replay(FIXTURES / "responses/completion.json"))
 
     assert result.content == "Hello! How can I assist you today?"
     assert result.model == "gpt-4o-2024-08-06"
@@ -137,7 +118,7 @@ async def test_completion() -> None:
 
 
 async def test_tool_call() -> None:
-    result = await call(Replay("responses/tool_call_completion.json"))
+    result = await call(Replay(FIXTURES / "responses/tool_call_completion.json"))
 
     assert result.finish_reason is FinishReason.TOOL_CALLS
     (tool_call,) = result.tool_calls
@@ -147,7 +128,7 @@ async def test_tool_call() -> None:
 
 async def test_refusal_with_fields_we_do_not_model() -> None:
     """Newer fields (annotations, token details, service_tier) are ignored, not fatal."""
-    result = await call(Replay("responses/refusal.json"))
+    result = await call(Replay(FIXTURES / "responses/refusal.json"))
 
     assert result.content is None
     assert result.refusal == "I'm sorry, I can't help with that request."
@@ -155,7 +136,7 @@ async def test_refusal_with_fields_we_do_not_model() -> None:
 
 
 async def test_truncated_by_max_tokens() -> None:
-    result = await call(Replay("responses/length.json"))
+    result = await call(Replay(FIXTURES / "responses/length.json"))
 
     assert result.finish_reason is FinishReason.LENGTH
 
@@ -240,8 +221,8 @@ async def test_not_registered_without_a_key() -> None:
 
 @pytest.fixture
 def replay(app: FastAPI) -> Iterator[Replay]:
-    replay = Replay("responses/completion.json")
-    client = httpx2.AsyncClient(transport=httpx2.MockTransport(replay))
+    replay = Replay(FIXTURES / "responses/completion.json")
+    client = replay.client()
     app.dependency_overrides[get_providers] = lambda: {"openai": OpenAIProvider(client, SETTINGS)}
     yield replay
     app.dependency_overrides.clear()

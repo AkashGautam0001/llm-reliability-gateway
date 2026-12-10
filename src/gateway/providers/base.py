@@ -11,6 +11,10 @@ from typing import Protocol
 from gateway.domain import ChatChunk, ChatRequest, ChatResult
 
 
+class MissingAPIKeyError(ValueError):
+    """A real provider's adapter was built without its API key (a startup error)."""
+
+
 class Provider(Protocol):
     @property
     def name(self) -> str:

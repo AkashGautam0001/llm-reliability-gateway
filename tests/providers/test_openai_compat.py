@@ -275,6 +275,7 @@ def error_for(
         (404, ErrorCategory.BAD_REQUEST),
         (422, ErrorCategory.BAD_REQUEST),
         (401, ErrorCategory.AUTH),
+        (402, ErrorCategory.AUTH),
         (403, ErrorCategory.AUTH),
         (408, ErrorCategory.TIMEOUT),
         (429, ErrorCategory.RATE_LIMITED),

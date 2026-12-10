@@ -12,6 +12,7 @@ from gateway.api.limits import BodySizeLimitMiddleware
 from gateway.api.middleware import RequestContextMiddleware
 from gateway.core.logging import configure_logging
 from gateway.providers import Provider
+from gateway.providers.anthropic import AnthropicProvider
 from gateway.providers.http import create_http_client
 from gateway.providers.mock import MockProvider
 from gateway.providers.openai import OpenAIProvider
@@ -37,6 +38,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         # one without a key then fails at startup with "unknown provider 'openai'".
         if settings.openai.api_key is not None:
             providers["openai"] = OpenAIProvider(http_client, settings.openai)
+        if settings.anthropic.api_key is not None:
+            providers["anthropic"] = AnthropicProvider(http_client, settings.anthropic)
         app.state.providers = providers
         # Fail fast: an invalid routing config stops startup with every problem listed,
         # rather than surfacing as errors on the first requests.
