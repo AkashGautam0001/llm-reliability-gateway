@@ -1,6 +1,7 @@
 """Environment-driven configuration, validated once at startup."""
 
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
 from pydantic import AnyHttpUrl, BaseModel, Field, SecretStr, model_validator
@@ -82,6 +83,8 @@ class Settings(BaseSettings):
     log: LogSettings = LogSettings()
     limits: LimitsSettings = LimitsSettings()
     http: HttpClientSettings = HttpClientSettings()
+    # Relative paths are resolved from the working directory (/app in the container).
+    routing_config: Path = Path("config/routing.yaml")
     openai: OpenAISettings = OpenAISettings()
     anthropic: AnthropicSettings = AnthropicSettings()
     mock: MockProviderSettings = MockProviderSettings()

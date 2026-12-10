@@ -12,7 +12,7 @@ import httpx2
 import pytest
 from fastapi import Depends, FastAPI
 
-from gateway.api.dependencies import get_provider, request_context
+from gateway.api.dependencies import get_providers, request_context
 from gateway.core.context import RequestContext, current_request_context
 from gateway.domain import ErrorCategory, ProviderError
 from tests.fakes import FakeProvider
@@ -25,7 +25,7 @@ GATEWAY_HEADERS = ("x-gateway-provider", "x-gateway-model", "x-attempts", "x-fal
 @pytest.fixture
 def fake(app: FastAPI) -> Iterator[FakeProvider]:
     provider = FakeProvider(name="mock")
-    app.dependency_overrides[get_provider] = lambda: provider
+    app.dependency_overrides[get_providers] = lambda: {"mock": provider}
     yield provider
     app.dependency_overrides.clear()
 
@@ -172,7 +172,7 @@ async def test_unhandled_error_still_reports_the_attempt(
         async def complete(self, *args: Any, **kwargs: Any) -> Any:
             raise ZeroDivisionError
 
-    app.dependency_overrides[get_provider] = lambda: Broken(name="mock")
+    app.dependency_overrides[get_providers] = lambda: {"mock": Broken(name="mock")}
 
     response = await client.post(URL, json=CHAT)
 

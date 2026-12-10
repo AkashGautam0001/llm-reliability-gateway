@@ -11,8 +11,10 @@ from gateway.api.errors import register_exception_handlers
 from gateway.api.limits import BodySizeLimitMiddleware
 from gateway.api.middleware import RequestContextMiddleware
 from gateway.core.logging import configure_logging
+from gateway.providers import Provider
 from gateway.providers.http import create_http_client
 from gateway.providers.mock import MockProvider
+from gateway.routing import Router, load_routing_config
 from gateway.settings import Settings, get_settings
 
 
@@ -28,8 +30,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # are reused across requests. `async with` closes them all on shutdown.
     async with create_http_client(settings.http) as http_client:
         app.state.http_client = http_client
-        # Adapters by name. The router (T24) will choose among them; for now only the mock.
-        app.state.providers = {"mock": MockProvider(http_client, settings.mock)}
+        # Adapters by name; the routing config may only name these.
+        providers: dict[str, Provider] = {"mock": MockProvider(http_client, settings.mock)}
+        app.state.providers = providers
+        # Fail fast: an invalid routing config stops startup with every problem listed,
+        # rather than surfacing as errors on the first requests.
+        config = load_routing_config(settings.routing_config, known_providers=providers.keys())
+        app.state.router = Router(config)
         yield
 
 

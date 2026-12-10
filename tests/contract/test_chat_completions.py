@@ -95,6 +95,7 @@ class Bad:
     method: str = "POST"
     path: str = URL
     message: str | None = None  # checked exactly when given
+    type_: str | None = None  # when it differs from the usual type for the status
 
     async def send(self, client: httpx2.AsyncClient) -> httpx2.Response:
         if self.json is not None:
@@ -156,6 +157,13 @@ CLIENT_ERRORS = {
     "trailing-slash": Bad(404, "not_found", json=chat(), path=f"{URL}/"),
     "path-is-case-sensitive": Bad(404, "not_found", json=chat(), path="/V1/chat/completions"),
     "unknown-path": Bad(404, "not_found", json=chat(), path="/v1/completions"),
+    "unknown-model": Bad(
+        404,
+        "model_not_found",
+        json=chat(model="gpt-4"),
+        type_="invalid_request_error",  # what OpenAI sends for an unknown model
+        message="The model 'gpt-4' does not exist.",
+    ),
 }
 
 ERROR_TYPES = {
@@ -173,7 +181,7 @@ async def test_client_errors(client: httpx2.AsyncClient, case: Bad) -> None:
     error = assert_error_contract(
         response,
         status=case.status,
-        type_=ERROR_TYPES[case.status],
+        type_=case.type_ or ERROR_TYPES[case.status],
         code=case.code,
         retryable=False,
     )

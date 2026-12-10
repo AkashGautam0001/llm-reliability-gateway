@@ -6,4 +6,5 @@
 !README.md
 !src/
 !mock_provider/
+!config/
 **/__pycache__

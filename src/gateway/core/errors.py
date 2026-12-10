@@ -131,6 +131,15 @@ class NotFoundError(GatewayError):
     default_message = "Not found."
 
 
+class ModelNotFoundError(GatewayError):
+    """An unknown model alias. Same status, type and code as OpenAI's for an unknown model."""
+
+    status = 404
+    error_type = "invalid_request_error"
+    code = "model_not_found"
+    default_message = "The model does not exist."
+
+
 class MethodNotAllowedError(InvalidRequestError):
     status = 405
     code = "method_not_allowed"

@@ -55,6 +55,9 @@ FROM runtime AS gateway
 
 ENV GATEWAY_SERVER__HOST=0.0.0.0 \
     GATEWAY_SERVER__PORT=8000
+# The routing config, read at startup (GATEWAY_ROUTING_CONFIG overrides the path;
+# mount a file over it to change routing without rebuilding the image).
+COPY --chown=app:app config ./config
 EXPOSE 8000
 HEALTHCHECK --interval=5s --timeout=3s --start-period=5s --retries=5 \
     CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2)"]

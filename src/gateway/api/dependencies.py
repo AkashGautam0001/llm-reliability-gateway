@@ -1,11 +1,13 @@
 """Shared FastAPI dependencies."""
 
+from collections.abc import Mapping
 from typing import Annotated
 
 from fastapi import Depends, Request
 
 from gateway.core.context import RequestContext, current_request_context
 from gateway.providers import Provider
+from gateway.routing import Router
 from gateway.settings import Settings
 
 
@@ -18,17 +20,25 @@ async def app_settings(request: Request) -> Settings:
 SettingsDep = Annotated[Settings, Depends(app_settings)]
 
 
-async def get_provider(request: Request) -> Provider:
-    """The provider for this request. Hard-wired to the mock until the router (T24).
+async def get_providers(request: Request) -> Mapping[str, Provider]:
+    """The provider adapters by name, built in the lifespan.
 
     A dependency, not a direct ``app.state`` lookup in the route, so tests can swap it:
-    ``app.dependency_overrides[get_provider] = lambda: FakeProvider()``.
+    ``app.dependency_overrides[get_providers] = lambda: {"mock": FakeProvider()}``.
     """
-    providers: dict[str, Provider] = request.app.state.providers
-    return providers["mock"]
+    providers: Mapping[str, Provider] = request.app.state.providers
+    return providers
 
 
-ProviderDep = Annotated[Provider, Depends(get_provider)]
+ProvidersDep = Annotated[Mapping[str, Provider], Depends(get_providers)]
+
+
+async def get_router(request: Request) -> Router:
+    router: Router = request.app.state.router
+    return router
+
+
+RouterDep = Annotated[Router, Depends(get_router)]
 
 
 async def request_context() -> RequestContext:

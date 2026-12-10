@@ -13,13 +13,16 @@ from gateway.routing.config import (
     load_routing_config,
     parse_routing_config,
 )
+from gateway.routing.router import STRATEGIES, Router
 
 __all__ = [
+    "STRATEGIES",
     "AliasConfig",
     "BreakerConfig",
     "CacheConfig",
     "Candidate",
     "RetryConfig",
+    "Router",
     "RoutingConfig",
     "RoutingConfigError",
     "Strategy",

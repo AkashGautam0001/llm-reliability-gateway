@@ -25,7 +25,7 @@ Interactive API docs are at `/docs` (disabled when `GATEWAY_ENV=prod`).
 
 ### A chat completion through the gateway
 
-For now every model alias is served by the mock provider, so start it first (see [Mock provider](#mock-provider)):
+The `model` field is an alias (`fast`, `smart`) that [config/routing.yaml](config/routing.yaml) maps to provider candidates. The shipped config uses only the mock provider, so start it first (see [Mock provider](#mock-provider)):
 
 ```bash
 uv run uvicorn mock_provider.app:app --port 9000      # terminal 1
@@ -35,6 +35,8 @@ curl http://127.0.0.1:8000/v1/chat/completions -H "content-type: application/jso
 ```
 
 Any OpenAI SDK works too: point its `base_url` at `http://127.0.0.1:8000/v1`. Streaming (`stream=true`) is not supported yet.
+
+The routing config is validated at startup: an unknown provider, a typo'd key or inconsistent timeouts stop the gateway with every problem listed. Set `GATEWAY_ROUTING_CONFIG` to use another file. An unknown alias gets `404 model_not_found`.
 
 Every response carries `X-Request-Id`. Responses that called a provider also say how they were served:
 

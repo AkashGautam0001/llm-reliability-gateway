@@ -13,8 +13,7 @@ import pytest
 from fastapi import FastAPI
 from pydantic import AnyHttpUrl
 
-from gateway.api.chat import MOCK_MODEL
-from gateway.api.dependencies import get_provider
+from gateway.api.dependencies import get_providers
 from gateway.api.errors import gateway_error_for
 from gateway.domain import (
     ChatResult,
@@ -42,7 +41,7 @@ def settings() -> Settings:
 @pytest.fixture
 def fake(app: FastAPI) -> Iterator[FakeProvider]:
     provider = FakeProvider()
-    app.dependency_overrides[get_provider] = lambda: provider
+    app.dependency_overrides[get_providers] = lambda: {"mock": provider}
     yield provider
     app.dependency_overrides.clear()
 
@@ -77,13 +76,13 @@ async def test_success(client: httpx2.AsyncClient, fake: FakeProvider) -> None:
     assert body["usage"] == {"prompt_tokens": 5, "completion_tokens": 4, "total_tokens": 9}
 
 
-async def test_provider_gets_the_domain_request_and_the_hard_wired_model(
+async def test_provider_gets_the_domain_request_and_the_routed_model(
     client: httpx2.AsyncClient, fake: FakeProvider
 ) -> None:
     await client.post(URL, json=chat(temperature=0.3, max_completion_tokens=20))
 
     ((request, model),) = fake.calls
-    assert model == MOCK_MODEL
+    assert model == "mock-small"  # config/routing.yaml: fast -> mock/mock-small
     assert request.model == "fast"  # the alias stays on the request
     assert request.temperature == 0.3
     assert request.max_tokens == 20
