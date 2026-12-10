@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from gateway import __version__
-from gateway.api import chat, health
+from gateway.api import chat, health, models
 from gateway.api.errors import register_exception_handlers
 from gateway.api.limits import BodySizeLimitMiddleware
 from gateway.api.middleware import RequestContextMiddleware
@@ -55,7 +55,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     show_docs = settings.env != "prod"
 
     app = FastAPI(
-        title="AI Gateway",
+        title="LLM Reliability Gateway",
         version=__version__,
         lifespan=lifespan,
         # No 307 from /v1/chat/completions/ to /v1/chat/completions: an API should not
@@ -69,6 +69,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     register_exception_handlers(app)
     app.include_router(health.router)
     app.include_router(chat.router)
+    app.include_router(models.router)
     # The last middleware added runs first. The body limit sits inside the request
     # context, so its 413 still carries a request id and gets an access-log line.
     app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.limits.max_body_bytes)

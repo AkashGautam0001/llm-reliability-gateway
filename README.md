@@ -1,4 +1,4 @@
-# ai-gateway
+# LLM Reliability Gateway
 
 A resilient, OpenAI-compatible gateway that gives applications one stable API over multiple LLM providers, with automatic fallback, rate limits, budgets, caching and cost tracking.
 
@@ -37,6 +37,8 @@ curl http://127.0.0.1:8000/v1/chat/completions -H "content-type: application/jso
 Any OpenAI SDK works too: point its `base_url` at `http://127.0.0.1:8000/v1`. Streaming (`stream=true`) is not supported yet.
 
 The routing config is validated at startup: an unknown provider, a typo'd key or inconsistent timeouts stop the gateway with every problem listed. Set `GATEWAY_ROUTING_CONFIG` to use another file. An unknown alias gets `404 model_not_found`.
+
+`GET /v1/models` lists the aliases in OpenAI's format (so `client.models.list()` works), and `GET /v1/models/{alias}` describes one. Only aliases are listed, never the provider models behind them.
 
 Every response carries `X-Request-Id`. Responses that called a provider also say how they were served:
 

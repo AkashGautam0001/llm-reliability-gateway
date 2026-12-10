@@ -6,12 +6,13 @@ form Python favours, a table of functions rather than a class hierarchy.
 """
 
 import random
+import time
 from collections.abc import Callable, Mapping, Sequence
 from types import MappingProxyType
 
 from gateway.core.errors import ModelNotFoundError
 from gateway.domain import ChatRequest
-from gateway.routing.config import Candidate, RoutingConfig, Strategy
+from gateway.routing.config import AliasConfig, Candidate, RoutingConfig, Strategy
 
 Ordering = Callable[[Sequence[Candidate], random.Random], list[Candidate]]
 
@@ -45,10 +46,19 @@ class Router:
         # Injected so tests can seed it. Not for security: which candidate serves a
         # request is not a secret, so the fast non-cryptographic generator is right here.
         self._rng = rng or random.Random()  # noqa: S311
+        # When this config took effect: the `created` time /v1/models reports for aliases.
+        self.loaded_at = int(time.time())
 
     @property
     def aliases(self) -> list[str]:
         return sorted(self.config.aliases)
+
+    def alias(self, name: str) -> AliasConfig:
+        """The config of the alias ``name``; ``ModelNotFoundError`` (404) if there is none."""
+        alias_config = self.config.aliases.get(name)
+        if alias_config is None:
+            raise ModelNotFoundError(f"The model {name!r} does not exist.")
+        return alias_config
 
     def candidates(self, alias: str, request: ChatRequest) -> list[Candidate]:
         """The candidates to try for ``alias``, best first. Never empty.
@@ -56,7 +66,5 @@ class Router:
         ``request`` is not used yet: capability filtering (tools, vision, JSON mode,
         context length) will drop candidates that can't serve it.
         """
-        alias_config = self.config.aliases.get(alias)
-        if alias_config is None:
-            raise ModelNotFoundError(f"The model {alias!r} does not exist.")
+        alias_config = self.alias(alias)
         return STRATEGIES[alias_config.strategy](alias_config.candidates, self._rng)

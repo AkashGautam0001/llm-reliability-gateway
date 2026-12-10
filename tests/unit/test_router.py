@@ -3,6 +3,7 @@
 import math
 import random
 import re
+import time
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -126,6 +127,16 @@ def test_unknown_alias() -> None:
 
     with pytest.raises(ModelNotFoundError, match=re.escape("The model 'gpt-4' does not exist.")):
         router.candidates("gpt-4", REQUEST)
+
+
+def test_alias_lookup_and_load_time() -> None:
+    before = int(time.time())
+    router = router_for({"fast": {"candidates": [{"provider": "p", "model": "m"}]}})
+
+    assert router.alias("fast") is router.config.aliases["fast"]
+    with pytest.raises(ModelNotFoundError, match=re.escape("The model 'slow' does not exist.")):
+        router.alias("slow")
+    assert before <= router.loaded_at <= int(time.time())
 
 
 def test_the_returned_list_is_the_callers_to_change() -> None:
