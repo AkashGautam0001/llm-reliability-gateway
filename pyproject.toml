@@ -91,6 +91,9 @@ addopts = [
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 filterwarnings = ["error"]
+markers = [
+    "live: calls a real provider API; skipped unless pytest runs with --live",
+]
 
 [tool.coverage.run]
 branch = true

@@ -108,3 +108,20 @@ uv run mypy src mock_provider # type-check (strict)
 uv run pytest                 # tests with coverage (gate: 85%)
 uv run pre-commit run -a      # everything, on all files
 ```
+
+### Provider tests
+
+Every adapter must pass one shared contract suite
+(`tests/providers/test_provider_contract.py`). It replays recorded provider responses
+from `tests/fixtures/`, so it needs no network and no keys, and it runs in CI.
+
+Tests that call the real provider APIs are marked `live` and are skipped unless you ask
+for them. They use the keys from your environment or `.env`, skip any provider without a
+key, and make a few short calls costing well under a cent:
+
+```bash
+uv run pytest --live -m live --no-cov
+```
+
+They also check that each recorded fixture still matches a live response, so a change in
+a provider's API shows up as a failing test rather than in production.

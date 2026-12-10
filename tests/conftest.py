@@ -14,6 +14,30 @@ from gateway.main import create_app
 from gateway.settings import Settings, get_settings
 from mock_provider.app import create_app as create_mock_app
 
+# pytester: runs a separate pytest session in a temp dir, to test our --live option.
+pytest_plugins = ["pytester"]
+
+# --- opt-in tests against real provider APIs --------------------------------------------------
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--live",
+        action="store_true",
+        default=False,
+        help="also run `live` tests, which call real provider APIs (needs keys, costs money)",
+    )
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Without --live, every `live` test is skipped, so CI never needs secrets."""
+    if config.getoption("--live"):
+        return
+    skip = pytest.mark.skip(reason="calls a real provider API: run with --live")
+    for item in items:
+        if item.get_closest_marker("live") is not None:
+            item.add_marker(skip)
+
 
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
