@@ -293,14 +293,9 @@ def test_status_categories(status: int, category: ErrorCategory) -> None:
     assert error.provider == "mock"
 
 
-def test_content_policy_is_recognised_by_its_code() -> None:
-    body = {
-        "error": {
-            "message": "flagged",
-            "type": "invalid_request_error",
-            "code": "content_policy_violation",
-        }
-    }
+@pytest.mark.parametrize("code", ["content_policy_violation", "content_filter"])
+def test_content_policy_is_recognised_by_its_code(code: str) -> None:
+    body = {"error": {"message": "flagged", "type": "invalid_request_error", "code": code}}
 
     error = error_for(400, body)
 

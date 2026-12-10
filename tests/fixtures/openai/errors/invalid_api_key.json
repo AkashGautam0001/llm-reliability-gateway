@@ -1,0 +1,12 @@
+{
+  "status": 401,
+  "headers": {"content-type": "application/json", "x-request-id": "req_8f1c0a52e7d34b0f9f1c2d3e4a5b6c71"},
+  "body": {
+    "error": {
+      "message": "Incorrect API key provided: sk-proj-********************abcd. You can find your API key at https://platform.openai.com/account/api-keys.",
+      "type": "invalid_request_error",
+      "param": null,
+      "code": "invalid_api_key"
+    }
+  }
+}

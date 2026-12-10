@@ -1,0 +1,12 @@
+{
+  "status": 500,
+  "headers": {"content-type": "application/json", "x-request-id": "req_2f3e4d5c6b7a4f8e9d0c1b2a3f4e5d6c"},
+  "body": {
+    "error": {
+      "message": "The server had an error while processing your request. Sorry about that!",
+      "type": "server_error",
+      "param": null,
+      "code": null
+    }
+  }
+}

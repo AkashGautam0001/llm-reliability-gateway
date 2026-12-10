@@ -1,0 +1,17 @@
+{
+  "id": "chatcmpl-AbCdEfLength00001",
+  "object": "chat.completion",
+  "created": 1741570100,
+  "model": "gpt-4o-mini-2024-07-18",
+  "choices": [
+    {
+      "index": 0,
+      "message": {"role": "assistant", "content": "Recursion is when a function", "refusal": null, "annotations": []},
+      "logprobs": null,
+      "finish_reason": "length"
+    }
+  ],
+  "usage": {"prompt_tokens": 14, "completion_tokens": 5, "total_tokens": 19},
+  "service_tier": "default",
+  "system_fingerprint": "fp_0f1e2d3c4b"
+}

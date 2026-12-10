@@ -31,6 +31,7 @@ class ProviderError(Exception):
         provider: str,
         status: int | None = None,
         retry_after_s: float | None = None,
+        upstream_request_id: str | None = None,
     ) -> None:
         super().__init__(message)
         self.category = category
@@ -38,6 +39,8 @@ class ProviderError(Exception):
         self.provider = provider
         self.status = status
         self.retry_after_s = retry_after_s
+        # The provider's own id for the failed request: what their support will ask for.
+        self.upstream_request_id = upstream_request_id
 
     def __repr__(self) -> str:
         return (

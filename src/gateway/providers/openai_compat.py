@@ -9,14 +9,16 @@ in T25, and any OpenAI-compatible server later. Three jobs:
 """
 
 import math
+from collections.abc import AsyncIterator, Mapping
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any, assert_never
 
 import httpx2
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 
 from gateway.domain import (
+    ChatChunk,
     ChatRequest,
     ChatResult,
     ContentPart,
@@ -192,6 +194,17 @@ def parse_completion(content: bytes, *, provider: str) -> ChatResult:
 # --- errors ---------------------------------------------------------------------------------
 
 
+def retry_after_from(headers: httpx2.Headers) -> float | None:
+    """How long the upstream asks us to wait. ``retry-after-ms`` (OpenAI's, more precise)
+    wins over the standard ``Retry-After``, as in the OpenAI SDK."""
+    milliseconds = headers.get("retry-after-ms")
+    if milliseconds is not None:
+        seconds = parse_retry_after(milliseconds)
+        if seconds is not None:
+            return seconds / 1000
+    return parse_retry_after(headers.get("retry-after"))
+
+
 def parse_retry_after(value: str | None, *, now: datetime | None = None) -> float | None:
     """``Retry-After`` in seconds. It may be a number of seconds or an HTTP date."""
     if value is None:
@@ -225,8 +238,16 @@ def _error_details(response: httpx2.Response) -> tuple[str, str | None]:
     return message[:MAX_ERROR_MESSAGE_CHARS], code
 
 
+# Error codes that mean "refused by the safety system", whatever the status.
+CONTENT_POLICY_CODES = frozenset({"content_policy_violation", "content_filter"})
+
+
 def _category_for_status(status: int, code: str | None) -> ErrorCategory:
     if status == 429:
+        if code == "insufficient_quota":
+            # Our account is out of credit: a billing problem, not load. Waiting won't
+            # fix it, so it is not RATE_LIMITED; like a bad key, it is ours to fix.
+            return ErrorCategory.AUTH
         return ErrorCategory.RATE_LIMITED
     if status in (401, 403):
         return ErrorCategory.AUTH  # our provider key: the client can't fix this
@@ -235,7 +256,7 @@ def _category_for_status(status: int, code: str | None) -> ErrorCategory:
     if status >= 500:
         return ErrorCategory.SERVER
     if status >= 400:
-        if code == "content_policy_violation":
+        if code in CONTENT_POLICY_CODES:
             return ErrorCategory.CONTENT_POLICY
         return ErrorCategory.BAD_REQUEST
     # 1xx/3xx where a final 2xx belongs: we don't follow redirects, so this is broken.
@@ -250,7 +271,8 @@ def error_from_response(response: httpx2.Response, *, provider: str) -> Provider
         message,
         provider=provider,
         status=response.status_code,
-        retry_after_s=parse_retry_after(response.headers.get("retry-after")),
+        retry_after_s=retry_after_from(response.headers),
+        upstream_request_id=response.headers.get("x-request-id"),
     )
 
 
@@ -263,3 +285,60 @@ def error_from_exception(exc: httpx2.RequestError, *, provider: str) -> Provider
     else:
         category = ErrorCategory.MALFORMED  # e.g. a body we couldn't decode
     return ProviderError(category, f"{type(exc).__name__}: {exc}", provider=provider)
+
+
+# --- the adapter ----------------------------------------------------------------------------
+
+
+class OpenAICompatibleProvider:
+    """An adapter for any upstream that speaks OpenAI's chat-completions API.
+
+    Subclasses only say *where* and *who* (URL, credentials, extra headers): the mock and
+    OpenAI itself differ in nothing else. It takes the app's shared client rather than
+    making one: the client and its connection pool belong to the app's lifespan.
+    """
+
+    def __init__(
+        self,
+        client: httpx2.AsyncClient,
+        *,
+        name: str,
+        base_url: str,
+        timeout_s: float,
+        api_key: SecretStr | None = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> None:
+        self._client = client
+        self._name = name
+        self._url = f"{base_url.rstrip('/')}/chat/completions"
+        self._headers = dict(headers or {})
+        if api_key is not None:
+            # The only place the key is unwrapped: it goes into a header and nowhere else.
+            self._headers["authorization"] = f"Bearer {api_key.get_secret_value()}"
+        # This provider's read timeout; connect and pool timeouts stay the client's.
+        self._timeout = httpx2.Timeout(
+            timeout_s, connect=client.timeout.connect, pool=client.timeout.pool
+        )
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    async def complete(self, request: ChatRequest, *, model: str) -> ChatResult:
+        try:
+            response = await self._client.post(
+                self._url,
+                json=chat_body(request, model=model),
+                headers=self._headers,
+                timeout=self._timeout,
+            )
+        except httpx2.RequestError as exc:
+            raise error_from_exception(exc, provider=self._name) from exc
+        if not response.is_success:
+            raise error_from_response(response, provider=self._name)
+        return parse_completion(response.content, provider=self._name)
+
+    def stream(self, request: ChatRequest, *, model: str) -> AsyncIterator[ChatChunk]:
+        """Arrives with the SSE relay (T30). A plain ``def`` matches the protocol's
+        signature exactly, so it can raise without pretending to be a generator."""
+        raise NotImplementedError(f"{type(self).__name__}.stream() arrives in T30")

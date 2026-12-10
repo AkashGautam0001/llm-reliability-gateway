@@ -57,6 +57,17 @@ def test_env_file_is_read(tmp_path: Path) -> None:
     assert settings.server.port == 7070
 
 
+def test_env_example_works_as_a_dot_env() -> None:
+    """`cp .env.example .env` must start: its blank `KEY=` lines mean "not set", so no
+    provider gets an empty API key."""
+    example = Path(__file__).parents[2] / ".env.example"
+
+    settings = Settings(_env_file=example)
+
+    assert settings.openai.api_key is None
+    assert settings.anthropic.api_key is None
+
+
 @pytest.mark.parametrize(
     ("name", "value"),
     [

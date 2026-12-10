@@ -14,6 +14,7 @@ from gateway.core.logging import configure_logging
 from gateway.providers import Provider
 from gateway.providers.http import create_http_client
 from gateway.providers.mock import MockProvider
+from gateway.providers.openai import OpenAIProvider
 from gateway.routing import Router, load_routing_config
 from gateway.settings import Settings, get_settings
 
@@ -32,6 +33,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         app.state.http_client = http_client
         # Adapters by name; the routing config may only name these.
         providers: dict[str, Provider] = {"mock": MockProvider(http_client, settings.mock)}
+        # Real providers only when their key is configured. A routing config that names
+        # one without a key then fails at startup with "unknown provider 'openai'".
+        if settings.openai.api_key is not None:
+            providers["openai"] = OpenAIProvider(http_client, settings.openai)
         app.state.providers = providers
         # Fail fast: an invalid routing config stops startup with every problem listed,
         # rather than surfacing as errors on the first requests.

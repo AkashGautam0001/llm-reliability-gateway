@@ -1,0 +1,12 @@
+{
+  "status": 429,
+  "headers": {"content-type": "application/json", "x-request-id": "req_5d7e9f1a3b5c4d6e8f0a2b4c6d8e0f1a"},
+  "body": {
+    "error": {
+      "message": "You exceeded your current quota, please check your plan and billing details. For more information on this error, read the docs: https://platform.openai.com/docs/guides/error-codes/api-errors.",
+      "type": "insufficient_quota",
+      "param": null,
+      "code": "insufficient_quota"
+    }
+  }
+}

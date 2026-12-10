@@ -178,7 +178,13 @@ def log_buffer(app: FastAPI) -> io.StringIO:
 async def test_provider_error_details_go_to_the_logs(
     client: httpx2.AsyncClient, fake: FakeProvider, log_buffer: io.StringIO
 ) -> None:
-    fake.error = ProviderError(ErrorCategory.SERVER, "db on fire", provider="fake", status=500)
+    fake.error = ProviderError(
+        ErrorCategory.SERVER,
+        "db on fire",
+        provider="fake",
+        status=500,
+        upstream_request_id="req_abc",
+    )
 
     response = await client.post(URL, json=chat())
 
@@ -187,6 +193,7 @@ async def test_provider_error_details_go_to_the_logs(
     assert logged["provider"] == "fake"
     assert logged["category"] == "server"
     assert logged["upstream_status"] == 500
+    assert logged["upstream_request_id"] == "req_abc"  # quote it in a ticket to the provider
     assert logged["detail"] == "db on fire"
     assert logged["request_id"] == response.headers["x-request-id"]
     (access,) = [r for r in records if r["event"] == "request"]

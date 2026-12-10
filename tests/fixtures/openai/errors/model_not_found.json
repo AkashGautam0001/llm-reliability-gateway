@@ -1,0 +1,12 @@
+{
+  "status": 404,
+  "headers": {"content-type": "application/json", "x-request-id": "req_1a2b3c4d5e6f4a7b8c9d0e1f2a3b4c5d"},
+  "body": {
+    "error": {
+      "message": "The model `gpt-4o-typo` does not exist or you do not have access to it.",
+      "type": "invalid_request_error",
+      "param": null,
+      "code": "model_not_found"
+    }
+  }
+}

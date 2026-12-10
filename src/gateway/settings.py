@@ -53,6 +53,9 @@ class ProviderSettings(BaseModel):
 # GATEWAY_OPENAI__API_KEY then keeps the default base_url instead of losing it.
 class OpenAISettings(ProviderSettings):
     base_url: AnyHttpUrl = AnyHttpUrl("https://api.openai.com/v1")
+    # Optional: bill usage to a specific organization or project of the account.
+    organization: str | None = None
+    project: str | None = None
 
 
 class AnthropicSettings(ProviderSettings):
@@ -74,6 +77,8 @@ class Settings(BaseSettings):
         env_nested_delimiter="__",
         env_file=".env",
         env_file_encoding="utf-8",
+        # `KEY=` (as in .env.example) means "not set", so the default applies.
+        env_ignore_empty=True,
         extra="forbid",
         frozen=True,
     )

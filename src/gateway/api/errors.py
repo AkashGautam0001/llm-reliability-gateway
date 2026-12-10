@@ -124,6 +124,7 @@ async def handle_provider_error(_: Request, exc: ProviderError) -> JSONResponse:
         provider=exc.provider,
         category=exc.category.value,
         upstream_status=exc.status,
+        upstream_request_id=exc.upstream_request_id,
         detail=exc.message,
     )
     return error_response(gateway_error_for(exc))

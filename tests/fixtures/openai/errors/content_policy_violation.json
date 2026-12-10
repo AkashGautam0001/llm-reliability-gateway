@@ -1,0 +1,12 @@
+{
+  "status": 400,
+  "headers": {"content-type": "application/json", "x-request-id": "req_6c5b4a3f2e1d4c0b9a8f7e6d5c4b3a2f"},
+  "body": {
+    "error": {
+      "message": "Your request was rejected as a result of our safety system. Your prompt may contain text that is not allowed by our safety system.",
+      "type": "invalid_request_error",
+      "param": null,
+      "code": "content_policy_violation"
+    }
+  }
+}

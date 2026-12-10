@@ -1,0 +1,20 @@
+{
+  "status": 429,
+  "headers": {
+    "content-type": "application/json",
+    "x-request-id": "req_0b9a4c6d2e8f4a1b9c3d5e7f9a1b3c5d",
+    "retry-after-ms": "1250",
+    "retry-after": "2",
+    "x-ratelimit-limit-tokens": "30000",
+    "x-ratelimit-remaining-tokens": "0",
+    "x-ratelimit-reset-tokens": "1.25s"
+  },
+  "body": {
+    "error": {
+      "message": "Rate limit reached for gpt-4o in organization org-abc123 on tokens per min (TPM): Limit 30000, Used 29800, Requested 1500. Please try again in 1.25s. Visit https://platform.openai.com/account/rate-limits to learn more.",
+      "type": "tokens",
+      "param": null,
+      "code": "rate_limit_exceeded"
+    }
+  }
+}
