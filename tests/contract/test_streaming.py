@@ -145,6 +145,26 @@ async def test_client_disconnect_stops_the_upstream_stream(
     assert mock_stats(mock_admin)["completed"] == 0
 
 
+async def test_client_disconnect_before_the_first_token_stops_the_upstream_stream(
+    gateway_url: str, mock_admin: httpx2.Client
+) -> None:
+    """The slow-first-token case: the client gives up before the gateway has answered at
+    all. The gateway must not keep waiting for (and paying for) an answer nobody reads."""
+    mock_admin.put("/_mock/faults", json={"ttft_ms": 5000})
+    body = {"model": "fast", "messages": MESSAGES, "stream": True}
+
+    async with httpx2.AsyncClient(base_url=gateway_url, timeout=5) as client:
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.5):  # give up while the mock is "thinking"
+                await client.post(URL, json=body)
+    start = time.monotonic()
+
+    while mock_stats(mock_admin)["cancelled"] != 1:
+        assert time.monotonic() - start < 3, mock_stats(mock_admin)  # well before 5 s
+        await asyncio.sleep(0.05)
+    assert mock_stats(mock_admin)["completed"] == 0
+
+
 async def test_events_arrive_as_they_are_produced(
     gateway_url: str, mock_admin: httpx2.Client
 ) -> None:

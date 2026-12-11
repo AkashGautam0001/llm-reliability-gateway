@@ -15,6 +15,8 @@ import json
 from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import replace
 
+from starlette.types import Receive
+
 from gateway.api.convert import to_chat_completion_chunks
 from gateway.api.errors import gateway_error_for, log_provider_error
 from gateway.core.context import current_request_context, get_request_id
@@ -34,13 +36,59 @@ def sse_event(data: str) -> bytes:
 DONE_EVENT = sse_event("[DONE]")
 
 
-async def first_chunk(chunks: AsyncIterator[ChatChunk]) -> ChatChunk | None:
+# Not a real HTTP status: nginx's convention for "the client closed the connection before
+# the answer". Nobody receives it; it is what the access log reports.
+CLIENT_CLOSED_REQUEST = 499
+
+
+class ClientDisconnectedError(Exception):
+    """The client went away while we were still waiting for the provider."""
+
+
+async def first_chunk(chunks: AsyncIterator[ChatChunk], receive: Receive) -> ChatChunk | None:
     """Wait for the first chunk; ``None`` if the stream ended without any. A
-    ``ProviderError`` raised here happens before the response starts."""
+    ``ProviderError`` raised here happens before the response starts.
+
+    Meanwhile, watch the client: until the response starts, nothing else does, and a
+    slow first token can take many seconds. If the client leaves first, the wait for the
+    chunk is cancelled, which closes the upstream call (no tokens generated for nobody),
+    and ``ClientDisconnectedError`` is raised.
+    """
+    chunk = asyncio.create_task(_next_or_none(chunks))
+    disconnect = asyncio.create_task(_until_disconnected(receive))
+    try:
+        await asyncio.wait((chunk, disconnect), return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        # Also on our own cancellation: neither task may outlive this call.
+        disconnect.cancel()
+        if not chunk.done():
+            chunk.cancel()
+        await asyncio.wait((chunk, disconnect))  # until the upstream call is closed
+    if chunk.cancelled():
+        _record_outcome("client_disconnected")
+        await _close(chunks)  # a no-op for a generator; other iterators may need it
+        raise ClientDisconnectedError
+    return chunk.result()  # the chunk, None, or the ProviderError raised again
+
+
+async def _next_or_none(chunks: AsyncIterator[ChatChunk]) -> ChatChunk | None:
+    # StopAsyncIteration is turned into None here: it can't be the result of a task.
     try:
         return await anext(chunks)
     except StopAsyncIteration:
         return None
+
+
+async def _until_disconnected(receive: Receive) -> None:
+    """Returns when the client has gone. By the time the route runs, the request body
+    has been read, so the next message the server has for us is ``http.disconnect``."""
+    while (await receive())["type"] != "http.disconnect":
+        pass
+
+
+async def _close(chunks: AsyncIterator[ChatChunk]) -> None:
+    if isinstance(chunks, AsyncGenerator):
+        await chunks.aclose()
 
 
 def _record_outcome(outcome: str) -> None:
@@ -105,8 +153,7 @@ async def sse_body(
     finally:
         # Every exit passes here: completed, error event, or cancelled.
         _record_usage(meter)
-        if isinstance(chunks, AsyncGenerator):
-            await chunks.aclose()
+        await _close(chunks)
 
 
 async def _chain(head: list[ChatChunk], rest: AsyncIterator[ChatChunk]) -> AsyncIterator[ChatChunk]:
