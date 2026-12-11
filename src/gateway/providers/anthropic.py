@@ -327,6 +327,7 @@ async def stream_chunks(
     tool_index: dict[int, int] = {}  # Anthropic block index -> OpenAI tool-call index
     input_tokens = 0
     output_tokens = 0
+    finished = False  # message_delta, with the stop reason, was seen
 
     async for event in events:
         try:
@@ -382,8 +383,11 @@ async def stream_chunks(
                 finish_reason = _finish_reason(delta.get("stop_reason"))
                 if finish_reason is None:
                     raise malformed(f"Unknown stop_reason {delta.get('stop_reason')!r}.")
+                finished = True
                 yield ChatChunk(finish_reason=finish_reason)
             case {"type": "message_stop"}:
+                if not finished:
+                    raise malformed("The stream ended without a stop_reason.")
                 yield ChatChunk(usage=Usage(input_tokens, output_tokens))
                 return
             case {"type": "error", "error": dict(error)}:

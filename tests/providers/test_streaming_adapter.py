@@ -312,13 +312,28 @@ async def test_a_stream_without_done_is_not_trusted() -> None:
 
 async def test_anything_after_done_is_ignored() -> None:
     body = (
-        f"data: {wire_chunk({'content': 'hi'})}\n\ndata: [DONE]\n\n"
+        f"data: {wire_chunk({'content': 'hi'}, finish_reason='stop')}\n\ndata: [DONE]\n\n"
         "data: this would be malformed\n\n"
     ).encode()
     async with transport(body) as client:
         chunks = [c async for c in mock_provider(client).stream(REQUEST, model="m")]
 
-    assert chunks == [ChatChunk(content="hi")]
+    assert chunks == [ChatChunk(content="hi", finish_reason=FinishReason.STOP)]
+
+
+async def test_done_without_a_finish_reason_is_malformed() -> None:
+    """[DONE] says the stream is over, but without a finish reason nothing says the
+    answer is: passing on [DONE] would vouch for an answer that may be cut short."""
+    body = f"data: {wire_chunk({'content': 'hi'})}\n\ndata: [DONE]\n\n".encode()
+    async with transport(body) as client:
+        received = []
+        with pytest.raises(ProviderError) as exc_info:
+            async for chunk in mock_provider(client).stream(REQUEST, model="m"):
+                received.append(chunk)
+
+    assert received == [ChatChunk(content="hi")]
+    assert exc_info.value.category is ErrorCategory.MALFORMED
+    assert exc_info.value.message == "The stream ended without a finish reason."
 
 
 async def test_error_event_mid_stream() -> None:

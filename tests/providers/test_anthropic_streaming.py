@@ -285,6 +285,7 @@ async def test_error_event_types(error_type: str, category: ErrorCategory) -> No
         ([START, delta(0, type="input_json_delta", partial_json="{")], "which is no tool"),
         ([START, finish("pause_turn")], "Unknown stop_reason 'pause_turn'"),
         ([START, delta(0, type="text_delta", text="hi")], "ended without message_stop"),
+        ([START, STOP], "ended without a stop_reason"),
     ],
     ids=[
         "not-json",
@@ -294,6 +295,7 @@ async def test_error_event_types(error_type: str, category: ErrorCategory) -> No
         "orphan-tool-input",
         "unknown-stop",
         "no-stop",
+        "stop-without-reason",
     ],
 )
 async def test_malformed_streams(events: list[dict[str, Any] | str], detail: str) -> None:

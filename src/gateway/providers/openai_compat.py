@@ -424,11 +424,21 @@ class OpenAICompatibleProvider:
                 if not response.is_success:
                     await response.aread()  # the error body, for the message
                     raise error_from_response(response, provider=self._name)
+                finished = False
                 async for event in iter_sse_events(response.aiter_lines()):
                     if event.data == DONE:
+                        if not finished:
+                            # [DONE] with no finish reason: complete or cut short? Unknown.
+                            raise ProviderError(
+                                ErrorCategory.MALFORMED,
+                                "The stream ended without a finish reason.",
+                                provider=self._name,
+                                status=response.status_code,
+                            )
                         return
                     chunk = parse_chunk(event.data, provider=self._name)
                     if chunk is not None:
+                        finished = finished or chunk.finish_reason is not None
                         yield chunk
         except httpx2.RequestError as exc:
             raise error_from_exception(exc, provider=self._name) from exc
