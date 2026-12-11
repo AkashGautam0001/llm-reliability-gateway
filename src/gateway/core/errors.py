@@ -140,6 +140,14 @@ class ModelNotFoundError(GatewayError):
     default_message = "The model does not exist."
 
 
+class NoCapableCandidateError(InvalidRequestError):
+    """No model behind the alias can serve this request (a feature it lacks, or a
+    context window too small). Retrying the same request can't help."""
+
+    code = "no_capable_candidate"
+    default_message = "No model behind this alias can serve the request."
+
+
 class MethodNotAllowedError(InvalidRequestError):
     status = 405
     code = "method_not_allowed"

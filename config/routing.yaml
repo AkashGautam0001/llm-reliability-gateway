@@ -20,6 +20,11 @@ aliases:
       - { provider: mock, model: mock-large, weight: 90 }
       - { provider: mock, model: mock-small, weight: 10 }
 
+models:                         # what each provider model can do; every candidate needs one
+  mock:                         # capabilities: streaming, tools, json_mode, vision
+    mock-small: { capabilities: [streaming, tools, json_mode], context_window: 16000 }
+    mock-large: { capabilities: [streaming, tools, json_mode, vision], context_window: 128000 }
+
 cache:                          # per alias; an alias not listed here is not cached
   fast: { enabled: true, ttl_s: 3600 }
 

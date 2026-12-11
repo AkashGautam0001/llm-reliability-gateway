@@ -10,6 +10,8 @@ import pytest
 
 from gateway.routing import (
     CacheConfig,
+    Capability,
+    ModelSpec,
     RoutingConfig,
     RoutingConfigError,
     Strategy,
@@ -38,6 +40,16 @@ def valid() -> dict[str, Any]:
                     {"provider": "openai", "model": "gpt-4o", "weight": 9},
                     {"provider": "mock", "model": "large", "weight": 1},
                 ],
+            },
+        },
+        "models": {
+            "mock": {
+                "small": {"capabilities": ["streaming"], "context_window": 8000},
+                "large": {"capabilities": ["streaming", "vision"], "context_window": 32000},
+            },
+            "openai": {
+                "gpt-4o-mini": {"capabilities": ["tools", "json_mode"], "context_window": 128000},
+                "gpt-4o": {"capabilities": ["tools", "json_mode"], "context_window": 128000},
             },
         },
         "cache": {"fast": {"enabled": True, "ttl_s": 60}},
@@ -84,6 +96,7 @@ def test_config_is_immutable() -> None:
 def test_provider_check_is_skipped_without_known_providers() -> None:
     data = valid()
     data["aliases"]["fast"]["candidates"][0]["provider"] = "someday"
+    data["models"]["someday"] = {"small": {"context_window": 1000}}
 
     assert parse_routing_config(data, known_providers=None).version == 3
 
@@ -193,6 +206,31 @@ RULES: dict[str, tuple[Edit, str]] = {
         set_in("aliases.fast.candidtes", []),
         "aliases.fast.candidtes: Extra inputs are not permitted",
     ),
+    "model-without-spec": (
+        delete("models.mock.small"),
+        "(top level): no capabilities declared for mock/small (alias 'fast')",
+    ),
+    "spec-for-unknown-provider": (
+        set_in("models.opnai", {}),
+        "models: unknown providers ['opnai'] (known: mock, openai)",
+    ),
+    "unknown-capability": (
+        set_in("models.mock.small.capabilities", ["streaming", "telepathy"]),
+        "models.mock.small.capabilities: unknown capabilities ['telepathy'] "
+        "(known: json_mode, streaming, tools, vision)",
+    ),
+    "capabilities-not-a-list": (
+        set_in("models.mock.small.capabilities", "tools"),
+        "models.mock.small.capabilities: must be a list of capability names",
+    ),
+    "missing-context-window": (
+        set_in("models.mock.small", {"capabilities": []}),
+        "models.mock.small.context_window: Field required",
+    ),
+    "zero-context-window": (
+        set_in("models.mock.small.context_window", 0),
+        "models.mock.small.context_window: Input should be greater than or equal to 1",
+    ),
     "missing-version": (delete("version"), "version: Field required"),
     "quoted-number": (set_in("version", "3"), "version: Input should be a valid integer"),
 }
@@ -223,11 +261,25 @@ def test_every_problem_is_reported_at_once() -> None:
     assert "retry.max_attempts:" in message
 
 
+def test_model_specs() -> None:
+    config = parse_routing_config(valid(), known_providers=KNOWN)
+
+    large = config.models["mock"]["large"]
+    assert large.capabilities == Capability.STREAMING | Capability.VISION
+    assert large.context_window == 32000
+    assert config.spec(config.aliases["fast"].candidates[0]).context_window == 8000
+    # Built in Python rather than from YAML: a Capability value is taken as it is.
+    assert (
+        ModelSpec(capabilities=Capability.TOOLS, context_window=1).capabilities is Capability.TOOLS
+    )
+    assert ModelSpec(context_window=1).capabilities == Capability(0)
+
+
 def test_default_weight_is_fine_under_weighted() -> None:
     data = valid()
     data["aliases"]["smart"]["candidates"] = [
-        {"provider": "openai", "model": "a"},
-        {"provider": "mock", "model": "b"},
+        {"provider": "openai", "model": "gpt-4o"},
+        {"provider": "mock", "model": "large"},
     ]
 
     config = parse_routing_config(data, known_providers=KNOWN)
@@ -250,6 +302,9 @@ aliases:
   fast:
     candidates:
       - { provider: mock, model: small }
+models:
+  mock:
+    small: { context_window: 8000 }
 """
 
 
@@ -275,7 +330,8 @@ def test_yaml_syntax_error_names_the_line(tmp_path: Path) -> None:
 
 
 def test_duplicate_keys_are_rejected(tmp_path: Path) -> None:
-    text = MINIMAL + "  fast:\n    candidates:\n      - { provider: mock, model: other }\n"
+    duplicate = "  fast:\n    candidates:\n      - { provider: mock, model: other }\n"
+    text = MINIMAL.replace("models:", duplicate + "models:")
 
     with pytest.raises(RoutingConfigError, match="found duplicate key 'fast'"):
         load_routing_config(write(tmp_path, text))

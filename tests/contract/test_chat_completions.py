@@ -107,6 +107,14 @@ class Bad:
 
 JSON = {"content-type": "application/json"}
 
+IMAGE_MESSAGE = {
+    "role": "user",
+    "content": [
+        {"type": "text", "text": "What is this?"},
+        {"type": "image_url", "image_url": {"url": "https://example.com/cat.png"}},
+    ],
+}
+
 CLIENT_ERRORS = {
     "invalid-json": Bad(
         400,
@@ -164,6 +172,12 @@ CLIENT_ERRORS = {
         type_="invalid_request_error",  # what OpenAI sends for an unknown model
         message="The model 'gpt-4' does not exist.",
     ),
+    "no-capable-candidate": Bad(
+        400,
+        "no_capable_candidate",
+        json=chat(messages=[IMAGE_MESSAGE]),  # fast's only model has no vision
+        message="No model behind 'fast' can serve this request. It needs: vision.",
+    ),
 }
 
 ERROR_TYPES = {
@@ -189,6 +203,15 @@ async def test_client_errors(client: httpx2.AsyncClient, case: Bad) -> None:
         assert error["message"] == case.message
     # Nothing was called upstream, so there is nothing to report about it.
     assert not any(name in response.headers for name in GATEWAY_HEADERS)
+
+
+async def test_only_a_capable_model_serves_a_request(client: httpx2.AsyncClient) -> None:
+    """`smart` is 90% mock-small, but only mock-large has vision: an image always goes there."""
+    for _ in range(20):
+        response = await client.post(URL, json=chat(model="smart", messages=[IMAGE_MESSAGE]))
+
+        assert response.status_code == 200
+        assert response.headers["x-gateway-model"] == "mock-large"
 
 
 async def test_wrong_method_names_the_allowed_one(client: httpx2.AsyncClient) -> None:

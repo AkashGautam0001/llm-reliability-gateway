@@ -29,6 +29,7 @@ TAXONOMY: list[tuple[type[GatewayError], int, str, str, bool]] = [
     (errors.AliasNotAllowedError, 403, "permission_error", "alias_not_allowed", False),
     (errors.NotFoundError, 404, "not_found_error", "not_found", False),
     (errors.ModelNotFoundError, 404, "invalid_request_error", "model_not_found", False),
+    (errors.NoCapableCandidateError, 400, "invalid_request_error", "no_capable_candidate", False),
     (errors.ConflictError, 409, "invalid_request_error", "conflict", False),
     (
         errors.IdempotencyInProgressError,

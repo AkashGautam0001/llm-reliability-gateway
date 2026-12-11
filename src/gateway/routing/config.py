@@ -23,6 +23,8 @@ from pydantic import (
     model_validator,
 )
 
+from gateway.routing.capabilities import Capability
+
 # Validation context key: the provider names the running gateway has adapters for.
 KNOWN_PROVIDERS = "known_providers"
 
@@ -67,6 +69,27 @@ class Candidate(_Config):
             msg = f"unknown provider {provider!r} (known: {', '.join(sorted(known))})"
             raise ValueError(msg)
         return provider
+
+
+# --- per provider model (the capability registry) ---------------------------------------
+
+
+class ModelSpec(_Config):
+    """What one provider model can do. Every model a candidate names must have one."""
+
+    # YAML lists names (`[streaming, tools]`); they become one Capability flag value.
+    capabilities: Capability = Field(default=Capability(0), strict=False)
+    context_window: int = Field(ge=1)  # tokens, input and output together
+
+    @field_validator("capabilities", mode="before")
+    @classmethod
+    def _parse_names(cls, value: object) -> Capability:
+        if isinstance(value, Capability):
+            return value  # built in Python, not from YAML
+        if isinstance(value, list) and all(isinstance(name, str) for name in value):
+            return Capability.parse(value)
+        msg = "must be a list of capability names, e.g. [tools, vision]"
+        raise ValueError(msg)
 
 
 # --- per alias -----------------------------------------------------------------------------
@@ -145,9 +168,45 @@ class BreakerConfig(_Config):
 class RoutingConfig(_Config):
     version: int = Field(ge=1)  # bump on every change: logs and cache keys record it
     aliases: dict[AliasName, AliasConfig] = Field(min_length=1)
+    # provider -> provider model -> what it can do
+    models: dict[str, dict[str, ModelSpec]] = Field(default_factory=dict)
     cache: dict[str, CacheConfig] = Field(default_factory=dict)  # per alias; absent = off
     retry: RetryConfig = RetryConfig()
     breaker: BreakerConfig = BreakerConfig()
+
+    @field_validator("models")
+    @classmethod
+    def _model_providers_are_known(
+        cls, models: dict[str, dict[str, ModelSpec]], info: ValidationInfo
+    ) -> dict[str, dict[str, ModelSpec]]:
+        known: Collection[str] | None = (info.context or {}).get(KNOWN_PROVIDERS)
+        unknown = sorted(set(models) - set(known)) if known is not None else []
+        if unknown:
+            msg = f"unknown providers {unknown} (known: {', '.join(sorted(known or ()))})"
+            raise ValueError(msg)
+        return models
+
+    @model_validator(mode="after")
+    def _every_candidate_has_a_spec(self) -> Self:
+        missing = sorted(
+            {
+                f"{c.provider}/{c.model} (alias {alias!r})"
+                for alias, alias_config in self.aliases.items()
+                for c in alias_config.candidates
+                if c.model not in self.models.get(c.provider, {})
+            }
+        )
+        if missing:
+            msg = (
+                f"no capabilities declared for {', '.join(missing)}; "
+                "add each under models.<provider>.<model>"
+            )
+            raise ValueError(msg)
+        return self
+
+    def spec(self, candidate: Candidate) -> ModelSpec:
+        """The candidate's model spec. Always present: validation guarantees it."""
+        return self.models[candidate.provider][candidate.model]
 
     @model_validator(mode="after")
     def _cache_entries_name_aliases(self) -> Self:

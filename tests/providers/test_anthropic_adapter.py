@@ -441,7 +441,8 @@ def settings(tmp_path: Path, upstream: str) -> Settings:
     routing = tmp_path / "routing.yaml"
     routing.write_text(
         "version: 1\naliases:\n  fast:\n    candidates:\n"
-        f"      - {{ provider: {upstream}, model: {upstream}-model }}\n",
+        f"      - {{ provider: {upstream}, model: {upstream}-model }}\n"
+        f"models:\n  {upstream}:\n    {upstream}-model: {{ context_window: 200000 }}\n",
         encoding="utf-8",
     )
     return Settings(

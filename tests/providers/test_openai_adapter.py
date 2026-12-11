@@ -205,7 +205,8 @@ def settings(tmp_path: Path) -> Settings:
     routing = tmp_path / "routing.yaml"
     routing.write_text(
         "version: 1\naliases:\n  fast:\n    candidates:\n"
-        "      - { provider: openai, model: gpt-4o-mini }\n",
+        "      - { provider: openai, model: gpt-4o-mini }\n"
+        "models:\n  openai:\n    gpt-4o-mini: { context_window: 128000 }\n",
         encoding="utf-8",
     )
     return Settings(_env_file=None, env="test", openai=SETTINGS, routing_config=routing)
