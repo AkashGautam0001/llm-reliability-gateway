@@ -6,6 +6,7 @@ the raw ``text/event-stream`` body, byte for byte.
 """
 
 import json
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
@@ -51,3 +52,32 @@ class Replay:
         """The JSON body of the one request received."""
         (request,) = self.requests
         return json.loads(request.content)
+
+
+class TrackedStream(httpx2.AsyncByteStream):
+    """A response body that delivers one SSE event per read and records whether it was
+    closed, which is what returns the connection to the pool (or closes it)."""
+
+    def __init__(self, body: bytes) -> None:
+        self.events = [event + b"\n\n" for event in body.split(b"\n\n") if event]
+        self.reads = 0
+        self.closed = False
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        for event in self.events:
+            self.reads += 1
+            yield event
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+def serving(body: bytes, status: int = 200) -> tuple[TrackedStream, httpx2.AsyncClient]:
+    tracked = TrackedStream(body)
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
+            status, stream=tracked, headers={"content-type": "text/event-stream"}
+        )
+
+    return tracked, httpx2.AsyncClient(transport=httpx2.MockTransport(handler))

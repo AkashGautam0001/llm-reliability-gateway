@@ -28,7 +28,7 @@ from gateway.domain import (
 )
 from gateway.providers.openai import OpenAIProvider
 from gateway.settings import OpenAISettings, Settings
-from tests.replay import FIXTURES, Replay
+from tests.replay import FIXTURES, Replay, serving
 
 STREAMS = FIXTURES / "openai" / "streams"
 KEY = "sk-test-0123456789abcdef"
@@ -148,35 +148,6 @@ async def test_http_error_before_the_stream() -> None:
 
 
 # --- the upstream response is always closed ------------------------------------------------
-
-
-class TrackedStream(httpx2.AsyncByteStream):
-    """A response body that delivers one SSE event per read and records whether it was
-    closed, which is what returns the connection to the pool (or closes it)."""
-
-    def __init__(self, body: bytes) -> None:
-        self.events = [event + b"\n\n" for event in body.split(b"\n\n") if event]
-        self.reads = 0
-        self.closed = False
-
-    async def __aiter__(self) -> AsyncIterator[bytes]:
-        for event in self.events:
-            self.reads += 1
-            yield event
-
-    async def aclose(self) -> None:
-        self.closed = True
-
-
-def serving(body: bytes, status: int = 200) -> tuple[TrackedStream, httpx2.AsyncClient]:
-    tracked = TrackedStream(body)
-
-    def handler(request: httpx2.Request) -> httpx2.Response:
-        return httpx2.Response(
-            status, stream=tracked, headers={"content-type": "text/event-stream"}
-        )
-
-    return tracked, httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
 
 
 def provider(client: httpx2.AsyncClient) -> OpenAIProvider:

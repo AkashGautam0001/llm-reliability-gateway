@@ -269,12 +269,8 @@ def test_a_key_is_required(key: str | None) -> None:
         AnthropicProvider(httpx2.AsyncClient(), settings)
 
 
-def test_name_and_streaming_stub() -> None:
-    provider = AnthropicProvider(httpx2.AsyncClient(), SETTINGS)
-
-    assert provider.name == "anthropic"
-    with pytest.raises(NotImplementedError, match=r"AnthropicProvider\.stream\(\) arrives in T32"):
-        provider.stream(request(), model=MODEL)
+def test_name() -> None:
+    assert AnthropicProvider(httpx2.AsyncClient(), SETTINGS).name == "anthropic"
 
 
 async def test_untranslatable_request_is_refused_before_sending() -> None:

@@ -23,7 +23,7 @@ request is refused rather than answered in the wrong shape.
 
 import json
 import re
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterable, AsyncIterator, Iterable
 from typing import Any, assert_never
 
 import httpx2
@@ -43,11 +43,13 @@ from gateway.domain import (
     Role,
     TextPart,
     ToolCall,
+    ToolCallDelta,
     ToolSpec,
     Usage,
 )
 from gateway.providers.base import MissingAPIKeyError
 from gateway.providers.openai_compat import error_from_exception, error_from_response
+from gateway.providers.sse import SSEEvent, iter_sse_events
 from gateway.settings import AnthropicSettings
 
 
@@ -279,6 +281,124 @@ def parse_message(content: bytes, *, provider: str) -> ChatResult:
     )
 
 
+# --- streaming ------------------------------------------------------------------------------
+#
+# An Anthropic stream is a sequence of named events:
+#
+#   message_start         the message's id and model; input usage
+#   content_block_start   block i begins: text, or a tool_use with its id and name
+#   content_block_delta   a piece of block i: text_delta, or input_json_delta (tool input)
+#   content_block_stop    block i is complete
+#   message_delta         the stop reason; output usage (cumulative)
+#   message_stop          the end
+#   ping                  keep-alive; error: the stream failed
+#
+# OpenAI's chunks carry tool calls by *tool* index (0, 1...), while Anthropic numbers all
+# blocks (a text block may be 0 and the first tool 1), so the translation keeps a little
+# state: which block is which tool call, and the usage seen so far.
+
+# Anthropic error types in an `error` event, as our categories.
+_STREAM_ERRORS = {
+    "overloaded_error": ErrorCategory.SERVER,
+    "api_error": ErrorCategory.SERVER,
+    "rate_limit_error": ErrorCategory.RATE_LIMITED,
+    "invalid_request_error": ErrorCategory.BAD_REQUEST,
+    "request_too_large": ErrorCategory.BAD_REQUEST,
+    "authentication_error": ErrorCategory.AUTH,
+    "permission_error": ErrorCategory.AUTH,
+    "billing_error": ErrorCategory.AUTH,
+}
+
+
+async def stream_chunks(
+    events: AsyncIterable[SSEEvent], *, provider: str
+) -> AsyncIterator[ChatChunk]:
+    """Anthropic's stream events as ``ChatChunk``s, in OpenAI's order: content and tool
+    deltas, then one chunk with the finish reason, then one with the usage.
+
+    A small state machine in a generator: the local variables below are its state, and
+    each event moves it on. Unknown event and block types are skipped (Anthropic adds
+    new ones, such as thinking); a stream that ends without ``message_stop`` is MALFORMED.
+    """
+
+    def malformed(detail: str) -> ProviderError:
+        return ProviderError(ErrorCategory.MALFORMED, detail, provider=provider, status=200)
+
+    tool_index: dict[int, int] = {}  # Anthropic block index -> OpenAI tool-call index
+    input_tokens = 0
+    output_tokens = 0
+
+    async for event in events:
+        try:
+            data = json.loads(event.data)
+        except ValueError:
+            raise malformed(f"Unparseable {event.event} event.") from None
+        match data:
+            case {"type": "message_start", "message": {"usage": dict(usage)}}:
+                # Cached tokens count as input, as in parse_message().
+                input_tokens = sum(
+                    usage.get(key) or 0
+                    for key in (
+                        "input_tokens",
+                        "cache_creation_input_tokens",
+                        "cache_read_input_tokens",
+                    )
+                )
+                output_tokens = usage.get("output_tokens") or 0
+            case {"type": "content_block_start", "index": int(index), "content_block": dict(block)}:
+                match block:
+                    case {"type": "text", "text": str(text)}:
+                        if text:  # usually "": the text arrives in deltas
+                            yield ChatChunk(content=text)
+                    case {"type": "tool_use", "id": str(id_), "name": str(name)}:
+                        tool_index[index] = len(tool_index)
+                        delta = ToolCallDelta(
+                            index=tool_index[index], id=id_, name=name, arguments=""
+                        )
+                        yield ChatChunk(tool_calls=(delta,))
+                    case {"type": "text" | "tool_use"}:
+                        raise malformed(f"Malformed {block['type']} block start.")
+                    case _:
+                        pass  # thinking, server tools...: not relayed
+            case {"type": "content_block_delta", "index": int(index), "delta": dict(delta)}:
+                match delta:
+                    case {"type": "text_delta", "text": str(text)}:
+                        if text:
+                            yield ChatChunk(content=text)
+                    case {"type": "input_json_delta", "partial_json": str(fragment)}:
+                        if index not in tool_index:
+                            raise malformed(f"Tool input for block {index}, which is no tool.")
+                        if fragment:
+                            call = ToolCallDelta(index=tool_index[index], arguments=fragment)
+                            yield ChatChunk(tool_calls=(call,))
+                    case {"type": "text_delta" | "input_json_delta"}:
+                        raise malformed(f"Malformed {delta['type']}.")
+                    case _:
+                        pass  # thinking_delta, signature_delta, citations_delta...
+            case {"type": "message_delta", "delta": dict(delta), **rest}:
+                final = rest.get("usage")
+                if isinstance(final, dict) and isinstance(final.get("output_tokens"), int):
+                    output_tokens = final["output_tokens"]  # cumulative: replaces, not adds
+                finish_reason = _finish_reason(delta.get("stop_reason"))
+                if finish_reason is None:
+                    raise malformed(f"Unknown stop_reason {delta.get('stop_reason')!r}.")
+                yield ChatChunk(finish_reason=finish_reason)
+            case {"type": "message_stop"}:
+                yield ChatChunk(usage=Usage(input_tokens, output_tokens))
+                return
+            case {"type": "error", "error": dict(error)}:
+                category = _STREAM_ERRORS.get(str(error.get("type")), ErrorCategory.SERVER)
+                message = str(error.get("message") or "error event in stream")
+                raise ProviderError(category, message, provider=provider, status=200)
+            case {"type": "ping" | "content_block_stop"}:
+                pass
+            case {"type": "message_start" | "content_block_start" | "content_block_delta"}:
+                raise malformed(f"Malformed {data['type']} event.")
+            case _:
+                pass  # an event type added after this adapter was written
+    raise malformed("The stream ended without message_stop.")
+
+
 # --- the adapter ----------------------------------------------------------------------------
 
 
@@ -326,6 +446,25 @@ class AnthropicProvider:
             raise error_from_response(response, provider=self._name, request_id_header="request-id")
         return parse_message(response.content, provider=self._name)
 
-    def stream(self, request: ChatRequest, *, model: str) -> AsyncIterator[ChatChunk]:
-        msg = f"{type(self).__name__}.stream() arrives in T32"
-        raise NotImplementedError(msg)
+    async def stream(self, request: ChatRequest, *, model: str) -> AsyncIterator[ChatChunk]:
+        """Stream the message as ``ChatChunk``s; see ``stream_chunks`` for the mapping.
+        Cleanup and backpressure work as in ``OpenAICompatibleProvider.stream``."""
+        try:
+            body = messages_body(request, model=model, default_max_tokens=self._default_max_tokens)
+        except UntranslatableRequestError as exc:
+            raise ProviderError(ErrorCategory.BAD_REQUEST, str(exc), provider=self._name) from None
+        body["stream"] = True
+        try:
+            async with self._client.stream(
+                "POST", self._url, json=body, headers=self._headers, timeout=self._timeout
+            ) as response:
+                if not response.is_success:
+                    await response.aread()
+                    raise error_from_response(
+                        response, provider=self._name, request_id_header="request-id"
+                    )
+                events = iter_sse_events(response.aiter_lines())
+                async for chunk in stream_chunks(events, provider=self._name):
+                    yield chunk
+        except httpx2.RequestError as exc:
+            raise error_from_exception(exc, provider=self._name) from exc

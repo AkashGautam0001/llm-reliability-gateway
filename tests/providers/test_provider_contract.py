@@ -169,18 +169,23 @@ def test_recorded_fixtures_are_well_formed() -> None:
 
 
 def test_recorded_streams_are_well_formed() -> None:
-    """Recorded SSE bodies are byte-exact: every event is `data: ...` and a blank line, and
-    a stream ends with [DONE] unless it records a failure."""
+    """Recorded SSE bodies are byte-exact: every event is one `data:` line (Anthropic's
+    named after an `event:` line) and a blank line, and a stream ends properly ([DONE],
+    or Anthropic's message_stop) unless it records a failure."""
+    endings = {"openai": "data: [DONE]", "anthropic": "event: message_stop"}
     paths = sorted(FIXTURES.glob("*/streams/*.sse"))
-    assert paths
+    assert {path.parent.parent.name for path in paths} == set(endings)
     for path in paths:
         body = path.read_bytes().decode("utf-8")
         assert body.endswith("\n\n"), path  # an editor or hook trimmed it
         assert "\r" not in body, path
         events = body.removesuffix("\n\n").split("\n\n")
-        assert all(event.startswith("data: ") for event in events), path
+        for event in events:
+            *names, data = event.split("\n")
+            assert data.startswith("data: "), (path, event)
+            assert all(name.startswith("event: ") for name in names), (path, event)
         if path.stem not in {"error_mid_stream", "truncated"}:
-            assert events[-1] == "data: [DONE]", path
+            assert events[-1].startswith(endings[path.parent.parent.name]), path
 
 
 # --- what goes out -------------------------------------------------------------------------
