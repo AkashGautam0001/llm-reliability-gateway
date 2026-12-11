@@ -69,8 +69,9 @@ async def test_event_names_multi_line_data_and_comments() -> None:
     ]
 
 
-async def test_a_last_event_without_a_blank_line_still_counts() -> None:
-    assert await events("data: [DONE]") == [SSEEvent("[DONE]")]
+async def test_an_unterminated_last_event_is_discarded() -> None:
+    """The stream ended mid-event (no blank line yet): half an event is not an event."""
+    assert await events("data: complete", "", 'data: {"cut in ha') == [SSEEvent("complete")]
 
 
 # --- chunks ----------------------------------------------------------------------------------

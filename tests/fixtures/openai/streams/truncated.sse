@@ -1,0 +1,4 @@
+data: {"id":"chatcmpl-CkTy4Jr6gH8k2NaOt7vI5","object":"chat.completion.chunk","created":1765400000,"model":"gpt-4o-mini-2024-07-18","service_tier":"default","system_fingerprint":"fp_560af6e559","choices":[{"index":0,"delta":{"role":"assistant","content":""},"logprobs":null,"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-CkTy4Jr6gH8k2NaOt7vI5","object":"chat.completion.chunk","created":1765400000,"model":"gpt-4o-mini-2024-07-18","service_tier":"default","system_fingerprint":"fp_560af6e559","choices":[{"index":0,"delta":{"content":"Once upon a"},"logprobs":null,"finish_reason":null}],"usage":null}
+

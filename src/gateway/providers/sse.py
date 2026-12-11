@@ -40,5 +40,6 @@ async def iter_sse_events(lines: AsyncIterable[str]) -> AsyncIterator[SSEEvent]:
         elif name == "event":
             event = value
         # "id" and "retry" are for browsers reconnecting; a proxy has no use for them.
-    if data:  # the stream ended without the final blank line
-        yield SSEEvent(data="\n".join(data), event=event or "message")
+    # Data still pending here was never terminated by a blank line: the stream ended in
+    # the middle of an event (a cut connection). As the spec says, it is discarded, never
+    # passed on half-received.

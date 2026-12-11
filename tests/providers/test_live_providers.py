@@ -122,6 +122,24 @@ async def test_text(live: Live, client: httpx2.AsyncClient) -> None:
     assert result.provider_response_id
 
 
+async def test_stream(live: Live, client: httpx2.AsyncClient) -> None:
+    if live.name == "anthropic":
+        pytest.skip("Anthropic streaming arrives in T32")
+    provider = live.build(client, live.settings)
+
+    chunks = [
+        chunk
+        async for chunk in provider.stream(
+            ask("Count from 1 to 5.", max_tokens=30), model=live.model
+        )
+    ]
+
+    assert len([c for c in chunks if c.content]) > 1  # really streamed in pieces
+    assert any(c.finish_reason is not None for c in chunks)
+    assert chunks[-1].usage is not None  # stream_options.include_usage was honoured
+    assert chunks[-1].usage.output_tokens > 0
+
+
 async def test_tool_call(live: Live, client: httpx2.AsyncClient) -> None:
     provider = live.build(client, live.settings)
     weather = ToolSpec(

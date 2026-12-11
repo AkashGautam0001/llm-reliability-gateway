@@ -168,6 +168,21 @@ def test_recorded_fixtures_are_well_formed() -> None:
                 assert isinstance(recorded["body"]["error"]["message"], str), path
 
 
+def test_recorded_streams_are_well_formed() -> None:
+    """Recorded SSE bodies are byte-exact: every event is `data: ...` and a blank line, and
+    a stream ends with [DONE] unless it records a failure."""
+    paths = sorted(FIXTURES.glob("*/streams/*.sse"))
+    assert paths
+    for path in paths:
+        body = path.read_bytes().decode("utf-8")
+        assert body.endswith("\n\n"), path  # an editor or hook trimmed it
+        assert "\r" not in body, path
+        events = body.removesuffix("\n\n").split("\n\n")
+        assert all(event.startswith("data: ") for event in events), path
+        if path.stem not in {"error_mid_stream", "truncated"}:
+            assert events[-1] == "data: [DONE]", path
+
+
 # --- what goes out -------------------------------------------------------------------------
 
 

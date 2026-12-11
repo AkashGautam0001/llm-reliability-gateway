@@ -240,7 +240,8 @@ def parse_chunk(data: str, *, provider: str) -> ChatChunk | None:
             )
             for call in delta.tool_calls or ()
         ),
-        refusal=delta.refusal,
+        # OpenAI opens with empty strings ("content": "" or "refusal": ""): no news.
+        refusal=delta.refusal or None,
         finish_reason=FinishReason(choice.finish_reason) if choice.finish_reason else None,
         usage=usage,
     )

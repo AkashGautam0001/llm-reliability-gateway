@@ -1,7 +1,8 @@
 """Replaying recorded provider responses through ``httpx2.MockTransport``: no network.
 
-A fixture is either a 2xx body (any JSON object) or a recorded error,
-``{"status", "headers", "body" | "text"}``.
+A fixture is a 2xx body (any JSON object), a recorded error
+(``{"status", "headers", "body" | "text"}``), or a recorded stream: a ``.sse`` file holding
+the raw ``text/event-stream`` body, byte for byte.
 """
 
 import json
@@ -22,11 +23,16 @@ class Replay:
     keeps the requests it received so tests can check what the adapter sent."""
 
     def __init__(self, path: Path) -> None:
-        self.recorded = load(path)
+        self.stream = path.read_bytes() if path.suffix == ".sse" else None
+        self.recorded = None if self.stream is not None else load(path)
         self.requests: list[httpx2.Request] = []
 
     def __call__(self, request: httpx2.Request) -> httpx2.Response:
         self.requests.append(request)
+        if self.stream is not None:
+            return httpx2.Response(
+                200, content=self.stream, headers={"content-type": "text/event-stream"}
+            )
         if "status" not in self.recorded:
             return httpx2.Response(200, json=self.recorded)
         if "body" in self.recorded:
