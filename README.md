@@ -34,7 +34,9 @@ curl http://127.0.0.1:8000/v1/chat/completions -H "content-type: application/jso
   -d '{"model": "fast", "messages": [{"role": "user", "content": "hello"}]}'
 ```
 
-Any OpenAI SDK works too: point its `base_url` at `http://127.0.0.1:8000/v1`. Streaming (`stream=true`) is not supported yet.
+Any OpenAI SDK works too: point its `base_url` at `http://127.0.0.1:8000/v1`.
+
+With `"stream": true` the answer comes as Server-Sent Events (`text/event-stream`), chunk by chunk, ending with `data: [DONE]`, as OpenAI sends it. Usage is included only when you ask with `stream_options: {"include_usage": true}`. If the provider fails before the first chunk, you get a normal JSON error with the right status. If it fails mid-stream, you get a final `data: {"error": ...}` event and no `[DONE]` (the OpenAI SDKs raise on it). If your client disconnects, the gateway stops reading from the provider. Behind nginx, the gateway's `X-Accel-Buffering: no` header stops nginx from buffering the stream.
 
 The routing config is validated at startup: an unknown provider, a typo'd key or inconsistent timeouts stop the gateway with every problem listed. Set `GATEWAY_ROUTING_CONFIG` to use another file. An unknown alias gets `404 model_not_found`.
 

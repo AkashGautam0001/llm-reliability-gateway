@@ -12,9 +12,21 @@ from gateway.domain import (
     Usage,
 )
 
+DEFAULT_CHUNKS: tuple[ChatChunk | ProviderError, ...] = (
+    ChatChunk(content="Hello"),
+    ChatChunk(content=" from the fake."),
+    ChatChunk(finish_reason=FinishReason.STOP),
+    ChatChunk(usage=Usage(5, 4)),
+)
+
 
 class FakeProvider:
-    """Records each call; returns ``result`` or raises ``error``."""
+    """Records each call; returns ``result`` or raises ``error``.
+
+    ``stream()`` yields ``chunks`` in order; a ``ProviderError`` among them is raised at
+    that point (before the first chunk, or mid-stream). ``closed`` counts streams that
+    were closed, whether they finished or were abandoned.
+    """
 
     def __init__(
         self,
@@ -31,6 +43,8 @@ class FakeProvider:
             usage=Usage(5, 4),
         )
         self.error = error
+        self.chunks: tuple[ChatChunk | ProviderError, ...] = DEFAULT_CHUNKS
+        self.closed = 0
         self.delay_s = delay_s
         self._name = name
         self.calls: list[tuple[ChatRequest, str]] = []
@@ -47,5 +61,14 @@ class FakeProvider:
             raise self.error
         return self.result
 
-    def stream(self, request: ChatRequest, *, model: str) -> AsyncIterator[ChatChunk]:
-        raise NotImplementedError
+    async def stream(self, request: ChatRequest, *, model: str) -> AsyncIterator[ChatChunk]:
+        self.calls.append((request, model))
+        try:
+            for item in self.chunks:
+                if self.delay_s:
+                    await asyncio.sleep(self.delay_s)
+                if isinstance(item, ProviderError):
+                    raise item
+                yield item
+        finally:
+            self.closed += 1

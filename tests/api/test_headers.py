@@ -145,11 +145,10 @@ async def test_failed_attempt_is_still_reported(
     ("method", "path", "payload"),
     [
         ("POST", URL, {"model": "fast", "messages": []}),  # rejected by the schema
-        ("POST", URL, {**CHAT, "stream": True}),  # refused before any attempt
         ("GET", "/healthz", None),
         ("GET", "/nope", None),
     ],
-    ids=["invalid", "stream", "healthz", "404"],
+    ids=["invalid", "healthz", "404"],
 )
 async def test_no_gateway_headers_without_an_upstream_attempt(
     client: httpx2.AsyncClient,

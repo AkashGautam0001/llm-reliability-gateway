@@ -244,13 +244,11 @@ async def test_api_key_becomes_a_bearer_token() -> None:
     assert recorder.requests[0].headers["authorization"] == "Bearer k-1"
 
 
-async def test_name_and_streaming_stub() -> None:
+async def test_name() -> None:
     async with httpx2.AsyncClient() as client:
         provider = MockProvider(client, SETTINGS, name="mock-b")
 
         assert provider.name == "mock-b"
-        with pytest.raises(NotImplementedError, match="T30"):
-            provider.stream(REQUEST, model="m")
 
 
 # --- against the mock on a real socket ---------------------------------------------------------

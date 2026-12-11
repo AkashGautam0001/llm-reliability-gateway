@@ -150,7 +150,6 @@ CLIENT_ERRORS = {
     "string-for-int": Bad(400, "invalid_request", json=chat(max_tokens="10")),
     "temperature-range": Bad(400, "invalid_request", json=chat(temperature=2.5)),
     "n-above-1": Bad(400, "invalid_request", json=chat(n=2)),
-    "stream-not-yet": Bad(400, "invalid_request", json=chat(stream=True)),
     "too-many-messages": Bad(
         400, "too_many_messages", json=chat(messages=[{"role": "user", "content": "x"}] * 5)
     ),

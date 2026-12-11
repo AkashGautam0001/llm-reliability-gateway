@@ -8,6 +8,7 @@ in T25, and any OpenAI-compatible server later. Three jobs:
 * turn a non-2xx response or a transport exception into a categorised ``ProviderError``.
 """
 
+import json
 import math
 from collections.abc import AsyncIterator, Mapping
 from datetime import UTC, datetime
@@ -33,9 +34,11 @@ from gateway.domain import (
     Role,
     TextPart,
     ToolCall,
+    ToolCallDelta,
     Usage,
 )
-from gateway.schemas.chat import ChatCompletion
+from gateway.providers.sse import iter_sse_events
+from gateway.schemas.chat import ChatCompletion, ChatCompletionChunk
 
 # Provider error messages go to logs, never to clients; still, keep a log line bounded.
 MAX_ERROR_MESSAGE_CHARS = 500
@@ -191,6 +194,59 @@ def parse_completion(content: bytes, *, provider: str) -> ChatResult:
     )
 
 
+# --- stream chunks ---------------------------------------------------------------------------
+
+DONE = "[DONE]"
+
+
+def parse_chunk(data: str, *, provider: str) -> ChatChunk | None:
+    """One SSE ``data`` payload as a ``ChatChunk``; ``None`` if it carries nothing (like
+    OpenAI's first chunk, which only says ``role: assistant``).
+
+    A payload of ``{"error": ...}`` is the upstream failing mid-stream: SERVER. Anything
+    else that isn't a valid chunk is MALFORMED.
+    """
+    try:
+        payload = json.loads(data)
+    except ValueError:
+        payload = None
+    if isinstance(payload, dict) and isinstance(payload.get("error"), dict):
+        message = str(payload["error"].get("message") or "error event in stream")
+        raise ProviderError(
+            ErrorCategory.SERVER, message[:MAX_ERROR_MESSAGE_CHARS], provider=provider, status=200
+        )
+    try:
+        chunk = ChatCompletionChunk.model_validate(payload)
+    except ValidationError as exc:
+        raise ProviderError(
+            ErrorCategory.MALFORMED,
+            f"Unparseable stream chunk ({exc.error_count()} problems): {exc.errors()[0]['msg']}",
+            provider=provider,
+            status=200,
+        ) from None
+    usage = Usage(chunk.usage.prompt_tokens, chunk.usage.completion_tokens) if chunk.usage else None
+    if not chunk.choices:
+        return ChatChunk(usage=usage) if usage is not None else None
+    choice = chunk.choices[0]
+    delta = choice.delta
+    out = ChatChunk(
+        content=delta.content or None,
+        tool_calls=tuple(
+            ToolCallDelta(
+                index=call.index,
+                id=call.id,
+                name=call.function.name if call.function else None,
+                arguments=call.function.arguments if call.function else None,
+            )
+            for call in delta.tool_calls or ()
+        ),
+        refusal=delta.refusal,
+        finish_reason=FinishReason(choice.finish_reason) if choice.finish_reason else None,
+        usage=usage,
+    )
+    return None if out == ChatChunk() else out
+
+
 # --- errors ---------------------------------------------------------------------------------
 
 
@@ -344,7 +400,42 @@ class OpenAICompatibleProvider:
             raise error_from_response(response, provider=self._name)
         return parse_completion(response.content, provider=self._name)
 
-    def stream(self, request: ChatRequest, *, model: str) -> AsyncIterator[ChatChunk]:
-        """Arrives with the SSE relay (T30). A plain ``def`` matches the protocol's
-        signature exactly, so it can raise without pretending to be a generator."""
-        raise NotImplementedError(f"{type(self).__name__}.stream() arrives in T30")
+    async def stream(self, request: ChatRequest, *, model: str) -> AsyncIterator[ChatChunk]:
+        """Stream the completion, one ``ChatChunk`` at a time, as the upstream sends them.
+
+        ``client.stream()`` returns as soon as the headers arrive and reads the body only
+        as we ask for lines, so each chunk is passed on as soon as it is read, and the
+        upstream is never read faster than our client takes chunks (backpressure).
+        Leaving the ``async with`` (at the end, on an error, or when the caller closes
+        this generator because its own client went away) closes the upstream connection.
+
+        The provider's read timeout applies to *each* read: it is the longest silence
+        allowed between chunks, not a limit on the whole stream.
+        """
+        try:
+            async with self._client.stream(
+                "POST",
+                self._url,
+                json=chat_body(request, model=model, stream=True),
+                headers=self._headers,
+                timeout=self._timeout,
+            ) as response:
+                if not response.is_success:
+                    await response.aread()  # the error body, for the message
+                    raise error_from_response(response, provider=self._name)
+                async for event in iter_sse_events(response.aiter_lines()):
+                    if event.data == DONE:
+                        return
+                    chunk = parse_chunk(event.data, provider=self._name)
+                    if chunk is not None:
+                        yield chunk
+        except httpx2.RequestError as exc:
+            raise error_from_exception(exc, provider=self._name) from exc
+        # The body ended cleanly but without [DONE]: we can't tell a complete answer
+        # from one cut short, so it isn't trusted.
+        raise ProviderError(
+            ErrorCategory.MALFORMED,
+            "The stream ended without [DONE].",
+            provider=self._name,
+            status=response.status_code,
+        )

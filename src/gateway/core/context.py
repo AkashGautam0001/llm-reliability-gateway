@@ -34,6 +34,9 @@ class RequestContext:
     model: str | None = None  # the provider model of the latest attempt
     attempts: int = 0
     fallback_used: bool = False
+    # Streamed responses only: how the stream ended, for the access log. "completed",
+    # "client_disconnected", or "upstream_error:<code>" (the error event sent).
+    stream_outcome: str | None = None
     _first_provider: str | None = field(default=None, repr=False)
 
     def record_attempt(self, provider: str, model: str) -> None:
@@ -61,12 +64,15 @@ class RequestContext:
         """Extra fields for the access-log line."""
         if not self.attempts:
             return {}
-        return {
+        fields: dict[str, str | int | bool] = {
             "provider": self.provider or "",
             "model": self.model or "",
             "attempts": self.attempts,
             "fallback_used": self.fallback_used,
         }
+        if self.stream_outcome is not None:
+            fields["stream_outcome"] = self.stream_outcome
+        return fields
 
 
 # Each request runs in its own asyncio task, and every task gets its own copy of the

@@ -97,14 +97,6 @@ async def test_each_completion_gets_its_own_id(
     assert first != second
 
 
-async def test_streaming_is_refused_for_now(client: httpx2.AsyncClient, fake: FakeProvider) -> None:
-    response = await client.post(URL, json=chat(stream=True))
-
-    assert response.status_code == 400
-    assert "stream" in response.json()["error"]["message"]
-    assert fake.calls == []
-
-
 @pytest.mark.parametrize(
     ("payload", "code"),
     [

@@ -96,12 +96,10 @@ async def test_organization_project_and_base_url() -> None:
     assert sent.headers["openai-project"] == "proj_123"
 
 
-def test_name_and_streaming_stub() -> None:
+def test_name() -> None:
     provider = OpenAIProvider(httpx2.AsyncClient(), SETTINGS)
 
     assert provider.name == "openai"
-    with pytest.raises(NotImplementedError, match=r"OpenAIProvider\.stream\(\) arrives in T30"):
-        provider.stream(REQUEST, model="m")
 
 
 # --- recorded successes ----------------------------------------------------------------------

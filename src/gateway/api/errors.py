@@ -118,7 +118,8 @@ def gateway_error_for(error: ProviderError) -> GatewayError:
             assert_never(error.category)
 
 
-async def handle_provider_error(_: Request, exc: ProviderError) -> JSONResponse:
+def log_provider_error(exc: ProviderError) -> None:
+    """The provider's own details go to the logs, never to the client."""
     log.warning(
         "provider_error",
         provider=exc.provider,
@@ -127,6 +128,10 @@ async def handle_provider_error(_: Request, exc: ProviderError) -> JSONResponse:
         upstream_request_id=exc.upstream_request_id,
         detail=exc.message,
     )
+
+
+async def handle_provider_error(_: Request, exc: ProviderError) -> JSONResponse:
+    log_provider_error(exc)
     return error_response(gateway_error_for(exc))
 
 
