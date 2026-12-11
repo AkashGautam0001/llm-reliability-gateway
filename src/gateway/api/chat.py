@@ -10,6 +10,7 @@ from gateway.api.dependencies import ProvidersDep, RequestContextDep, RouterDep
 from gateway.api.limits import LimitedChatRequest
 from gateway.api.streaming import MEDIA_TYPE, STREAM_HEADERS, first_chunk, sse_body
 from gateway.core.ids import new_completion_id
+from gateway.domain import UsageMeter
 from gateway.schemas.chat import ChatCompletion
 
 router = APIRouter(tags=["chat"])
@@ -49,6 +50,7 @@ async def create_chat_completion(
     completion_id, created = new_completion_id(), int(time.time())
     if not body.stream:
         result = await provider.complete(request, model=candidate.model)
+        context.record_usage(result.usage, estimated=False)
         return to_chat_completion(result, id=completion_id, created=created)
 
     chunks = provider.stream(request, model=candidate.model)
@@ -63,6 +65,7 @@ async def create_chat_completion(
             created=created,
             model=candidate.model,
             include_usage=include_usage,
+            meter=UsageMeter.for_request(request),
         ),
         media_type=MEDIA_TYPE,
         headers=STREAM_HEADERS,

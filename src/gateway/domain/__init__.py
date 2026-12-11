@@ -21,6 +21,7 @@ from gateway.domain.chat import (
     Usage,
 )
 from gateway.domain.errors import ErrorCategory, ProviderError
+from gateway.domain.tokens import UsageMeter, estimate_input_tokens, estimate_text_tokens
 
 __all__ = [
     "ChatChunk",
@@ -43,4 +44,7 @@ __all__ = [
     "ToolChoice",
     "ToolSpec",
     "Usage",
+    "UsageMeter",
+    "estimate_input_tokens",
+    "estimate_text_tokens",
 ]

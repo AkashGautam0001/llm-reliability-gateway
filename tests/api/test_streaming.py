@@ -13,7 +13,14 @@ from fastapi import FastAPI
 
 from gateway.api.dependencies import get_providers
 from gateway.api.streaming import sse_body
-from gateway.domain import ChatChunk, ErrorCategory, FinishReason, ProviderError, ToolCallDelta
+from gateway.domain import (
+    ChatChunk,
+    ErrorCategory,
+    FinishReason,
+    ProviderError,
+    ToolCallDelta,
+    UsageMeter,
+)
 from tests.fakes import FakeProvider
 
 URL = "/v1/chat/completions"
@@ -230,6 +237,7 @@ async def test_sse_body_outside_a_request_and_with_a_plain_iterator() -> None:
         created=1,
         model="m",
         include_usage=False,
+        meter=UsageMeter(input_estimate=1),
     )
 
     events = [event async for event in body]

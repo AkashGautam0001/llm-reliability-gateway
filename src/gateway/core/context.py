@@ -9,6 +9,8 @@ access-log line when the response starts.
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 
+from gateway.domain import Usage
+
 REQUEST_ID_HEADER = "x-request-id"
 PROVIDER_HEADER = "x-gateway-provider"
 MODEL_HEADER = "x-gateway-model"
@@ -37,6 +39,11 @@ class RequestContext:
     # Streamed responses only: how the stream ended, for the access log. "completed",
     # "client_disconnected", or "upstream_error:<code>" (the error event sent).
     stream_outcome: str | None = None
+    # Tokens used, for cost: the provider's count, or (usage_estimated) our estimate when
+    # it never arrived, e.g. a stream that failed or was abandoned midway. None when no
+    # answer was received at all.
+    usage: Usage | None = None
+    usage_estimated: bool = False
     _first_provider: str | None = field(default=None, repr=False)
 
     def record_attempt(self, provider: str, model: str) -> None:
@@ -48,6 +55,10 @@ class RequestContext:
         self.attempts += 1
         self.provider = provider
         self.model = model
+
+    def record_usage(self, usage: Usage, *, estimated: bool) -> None:
+        self.usage = usage
+        self.usage_estimated = estimated
 
     def response_headers(self) -> dict[str, str]:
         headers = {REQUEST_ID_HEADER: self.request_id}
@@ -72,6 +83,10 @@ class RequestContext:
         }
         if self.stream_outcome is not None:
             fields["stream_outcome"] = self.stream_outcome
+        if self.usage is not None:
+            fields["input_tokens"] = self.usage.input_tokens
+            fields["output_tokens"] = self.usage.output_tokens
+            fields["usage_estimated"] = self.usage_estimated
         return fields
 
 

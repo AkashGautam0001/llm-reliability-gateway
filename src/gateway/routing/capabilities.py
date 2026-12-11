@@ -8,12 +8,11 @@ request costs time), so the estimate is deliberately optimistic, filtering out o
 requests that clearly can't fit. The provider stays the authority on the rest.
 """
 
-import math
 from enum import Flag, auto
 from functools import reduce
 from operator import or_
 
-from gateway.domain import ChatRequest, ImagePart, Role
+from gateway.domain import ChatRequest, ImagePart, Role, estimate_input_tokens
 
 
 class Capability(Flag):
@@ -56,26 +55,7 @@ def required_capabilities(request: ChatRequest, *, streaming: bool) -> Capabilit
     return required
 
 
-# Rough conversions, chosen to *under*estimate: about 4 characters per token for English
-# text (fewer for code and most other languages, so real counts are higher), and a low
-# fixed cost per image (providers charge ~85 to ~1,600 tokens depending on size).
-CHARS_PER_TOKEN = 4
-TOKENS_PER_IMAGE = 85
-
-
 def estimate_tokens(request: ChatRequest) -> int:
     """A lower-bound estimate of the context the request needs: its input plus the
     output it reserves with ``max_tokens``."""
-    chars = 0
-    images = 0
-    for message in request.messages:
-        for part in message.content:
-            if isinstance(part, ImagePart):
-                images += 1
-            else:
-                chars += len(part.text)
-        chars += sum(len(call.name) + len(call.arguments) for call in message.tool_calls)
-    for tool in request.tools:
-        chars += len(tool.name) + len(tool.description or "") + len(str(tool.parameters or ""))
-    input_tokens = math.ceil(chars / CHARS_PER_TOKEN) + images * TOKENS_PER_IMAGE
-    return input_tokens + (request.max_tokens or 0)
+    return estimate_input_tokens(request) + (request.max_tokens or 0)

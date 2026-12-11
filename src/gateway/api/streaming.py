@@ -18,7 +18,7 @@ from dataclasses import replace
 from gateway.api.convert import to_chat_completion_chunks
 from gateway.api.errors import gateway_error_for, log_provider_error
 from gateway.core.context import current_request_context, get_request_id
-from gateway.domain import ChatChunk, ProviderError
+from gateway.domain import ChatChunk, ProviderError, UsageMeter
 
 # no-cache: nobody may store a stream. X-Accel-Buffering: no tells nginx (and proxies
 # that copy its convention) to pass each event on at once instead of collecting the
@@ -49,6 +49,13 @@ def _record_outcome(outcome: str) -> None:
         context.stream_outcome = outcome
 
 
+def _record_usage(meter: UsageMeter) -> None:
+    context = current_request_context()
+    if context is not None:
+        usage, estimated = meter.settle()
+        context.record_usage(usage, estimated=estimated)
+
+
 async def sse_body(
     first: ChatChunk | None,
     chunks: AsyncIterator[ChatChunk],
@@ -57,6 +64,7 @@ async def sse_body(
     created: int,
     model: str,
     include_usage: bool,
+    meter: UsageMeter,
 ) -> AsyncIterator[bytes]:
     """The response body: one event per wire chunk, then ``[DONE]``.
 
@@ -65,6 +73,9 @@ async def sse_body(
     read down instead of piling chunks up in memory (backpressure). If the client goes
     away, the server cancels us at an ``await``; ``finally`` then closes the provider's
     stream, which closes the upstream connection.
+
+    ``meter`` sees every chunk, so ``finally`` can record the usage however the stream
+    ends: the provider's count, or an estimate if it never came.
     """
     # Like OpenAI: with include_usage, every chunk has "usage" (null until the last);
     # without it, the key is absent and the usage chunk is not sent at all.
@@ -73,6 +84,7 @@ async def sse_body(
     try:
         pending = [first] if first is not None else []
         async for chunk in _chain(pending, chunks):
+            meter.observe(chunk)  # before the usage is stripped below
             if not include_usage and chunk.usage is not None:
                 chunk = replace(chunk, usage=None)
             for wire_chunk in to_chat_completion_chunks(
@@ -91,6 +103,8 @@ async def sse_body(
         _record_outcome("client_disconnected")
         raise  # the task must still end as cancelled
     finally:
+        # Every exit passes here: completed, error event, or cancelled.
+        _record_usage(meter)
         if isinstance(chunks, AsyncGenerator):
             await chunks.aclose()
 
