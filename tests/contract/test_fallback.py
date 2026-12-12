@@ -180,3 +180,46 @@ async def test_when_everything_is_down_the_last_error_is_reported(
     assert response.json()["error"]["code"] == "upstream_error"
     assert response.headers["x-attempts"] == "3"
     assert response.headers["x-gateway-provider"] == "backup"
+
+
+async def test_a_stream_cut_after_the_first_token_is_never_spliced(
+    client: httpx2.AsyncClient,
+    primary: httpx2.Client,
+    backup: httpx2.Client,
+    log_buffer: io.StringIO,
+) -> None:
+    """Once the client has part of the primary's answer, a failure is reported in the
+    stream: no fallback, no output from the backup, no [DONE]."""
+    primary.put("/_mock/faults", json={"cut_after_chunks": 3}).raise_for_status()
+
+    async with client.stream("POST", URL, json=STREAM) as response:
+        assert response.status_code == 200  # committed: the status was already sent
+        assert response.headers["x-gateway-provider"] == "primary"
+        events = [line async for line in response.aiter_lines() if line.startswith("data: ")]
+
+    payloads = [json.loads(event.removeprefix("data: ")) for event in events]
+    content = [p for p in payloads if "choices" in p]
+    assert content  # the primary's first chunks reached the client
+    assert all(p["model"] == "mock-small" for p in content)
+    error = payloads[-1]["error"]
+    assert (error["type"], error["code"], error["retryable"]) == (
+        "api_error",
+        "upstream_error",
+        True,
+    )
+    assert error["request_id"] == response.headers["x-request-id"]
+    assert "data: [DONE]" not in events
+    # The backup never saw the request: nothing was spliced on.
+    assert backup.get("/_mock/stats").json()["started"] == 0
+    assert primary.get("/_mock/stats").json()["cut"] == 1
+
+    records = [json.loads(line) for line in log_buffer.getvalue().splitlines()]
+    [cut] = [r for r in records if r["event"] == "upstream_stream_cut"]
+    assert cut["provider"] == "primary"
+    assert cut["chunks_received"] >= 1
+    access = access_line(log_buffer)
+    assert access["stream_outcome"] == "upstream_error:upstream_error"
+    assert access["fallback_used"] is False
+    assert [(s["provider"], s["action"], s["reason"]) for s in access["attempt_log"]] == [
+        ("primary", "fail", "after_first_token")
+    ]

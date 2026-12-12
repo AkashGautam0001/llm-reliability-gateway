@@ -27,7 +27,7 @@ and a request context, all passed in, so tests swap any of them.
 """
 
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from gateway.core.clock import SYSTEM_CLOCK, Clock
 from gateway.core.context import AttemptRecord, RequestContext
@@ -42,8 +42,8 @@ from gateway.routing.config import Candidate, RetryConfig
 
 log = get_logger("gateway.executor")
 
-# An opened stream: its first chunk (None if it ended at once) and the rest.
-_OpenStream = tuple[ChatChunk | None, AsyncGenerator[ChatChunk, None]]
+# An opened stream: who serves it, its first chunk (None if it ended at once), the rest.
+_OpenStream = tuple[Candidate, ChatChunk | None, AsyncGenerator[ChatChunk, None]]
 
 
 class Executor:
@@ -89,7 +89,13 @@ class Executor:
 
         One generator for the whole loop, so a caller waiting for the first chunk waits
         across every retry, backoff and fallback, and can cancel all of it at once (a
-        client that leaves). After the first chunk, errors pass through unchanged.
+        client that leaves).
+
+        After the first chunk the stream is *committed*: the client has part of one
+        provider's answer, and another provider's answer can't be spliced onto it. A
+        failure from then on is never retried or sent elsewhere. It is recorded as a
+        stream cut (``upstream_stream_cut`` in the logs, the attempt marked as failed)
+        and raised to the caller, which reports it in-stream (see ``sse_body``).
         """
 
         async def attempt(candidate: Candidate) -> _OpenStream:
@@ -101,23 +107,61 @@ class Executor:
                 deadline=deadline,
             )
             try:
-                return await anext(chunks), chunks
+                return candidate, await anext(chunks), chunks
             except StopAsyncIteration:
-                return None, chunks
+                return candidate, None, chunks
             except BaseException:
                 # This attempt failed (or we're cancelled): close it before moving on.
                 await chunks.aclose()
                 raise
 
-        first, chunks = await self._run(candidates, deadline, attempt)
+        served_by, first, chunks = await self._run(candidates, deadline, attempt)
+        received = 0  # chunks handed on; > 0 means committed
         try:
             if first is None:
                 return
+            received += 1
             yield first
             async for chunk in chunks:
+                received += 1
                 yield chunk
+        except ProviderError as error:
+            self._stream_cut(served_by, error, received=received, deadline=deadline)
+            raise
         finally:
             await chunks.aclose()
+
+    def _stream_cut(
+        self, candidate: Candidate, error: ProviderError, *, received: int, deadline: Deadline
+    ) -> None:
+        """Record a failure after the stream was committed. The policy decides as for any
+        failure, and for a committed stream it always says: fail, "after_first_token"."""
+        decision = classify(
+            error,
+            time_left_s=deadline.remaining(),
+            max_retry_after_s=self._retry.cap_s,
+            committed=True,
+        )
+        log.warning(
+            "upstream_stream_cut",
+            provider=candidate.provider,
+            model=candidate.model,
+            category=error.category.value,
+            upstream_status=error.status,
+            upstream_request_id=error.upstream_request_id,
+            detail=error.message,
+            chunks_received=received,
+            action=decision.action.value,
+            reason=decision.reason,
+        )
+        if self._context is not None and self._context.attempt_log:
+            # The attempt was logged "ok" when its first chunk arrived; it didn't end ok.
+            self._context.attempt_log[-1] = replace(
+                self._context.attempt_log[-1],
+                outcome=error.category.value,
+                action=decision.action.value,
+                reason=decision.reason,
+            )
 
     async def _run[T](
         self,

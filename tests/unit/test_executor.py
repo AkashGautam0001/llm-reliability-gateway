@@ -5,6 +5,7 @@ import asyncio
 import inspect
 import random
 from collections.abc import AsyncIterator
+from typing import Any
 
 import pytest
 
@@ -21,6 +22,7 @@ from gateway.domain import (
 )
 from gateway.domain.chat import Message, Role, TextPart
 from gateway.providers import CallTimeouts
+from gateway.resilience import executor as executor_module
 from gateway.resilience.backoff import Backoff
 from gateway.resilience.executor import Executor
 from gateway.routing.config import Candidate, RetryConfig
@@ -357,7 +359,48 @@ async def test_after_the_first_chunk_there_is_no_fallback() -> None:
 
     assert backup.calls == []
     assert context.attempts == 1
-    assert trail(context) == [("primary", "ok", None, None, None)]  # the attempt started fine
+    assert context.fallback_used is False
+    # Logged "ok" at the first chunk, then corrected when the stream was cut.
+    assert trail(context) == [("primary", "server", "fail", "after_first_token", None)]
+
+
+class RecordingLog:
+    """Stands in for the executor's logger: the structlog config is global and cached,
+    so capturing through it would depend on which tests ran first."""
+
+    def __init__(self) -> None:
+        self.events: list[tuple[str, str, dict[str, Any]]] = []
+
+    def warning(self, event: str, **fields: Any) -> None:
+        self.events.append(("warning", event, fields))
+
+
+async def test_a_stream_cut_is_logged_with_how_far_it_got(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorded = RecordingLog()
+    monkeypatch.setattr(executor_module, "log", recorded)
+    executor, _, _ = build(CutsAfterFirst("primary"), Scripted("backup"))
+    chunks = executor.stream(REQUEST, candidates("primary", "backup"), deadline())
+    await anext(chunks)
+
+    with pytest.raises(ProviderError):
+        await anext(chunks)
+
+    [(level, _, cut)] = [e for e in recorded.events if e[1] == "upstream_stream_cut"]
+    assert level == "warning"
+    assert cut["provider"] == "primary"
+    assert cut["category"] == "server"
+    assert cut["chunks_received"] == 1
+    assert (cut["action"], cut["reason"]) == ("fail", "after_first_token")
+
+
+async def test_a_stream_cut_without_a_context_still_raises() -> None:
+    executor = Executor({"p": CutsAfterFirst("p")}, RetryConfig())
+    chunks = executor.stream(REQUEST, candidates("p"), deadline())
+    await anext(chunks)
+    with pytest.raises(ProviderError):
+        await anext(chunks)
 
 
 async def test_an_empty_stream_ends_quietly() -> None:
