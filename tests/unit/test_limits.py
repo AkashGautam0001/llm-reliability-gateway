@@ -32,7 +32,7 @@ def calls() -> list[int]:
 
 @pytest.fixture
 def app(settings: Settings, calls: list[int]) -> FastAPI:
-    # The real chat route arrives in T20; this stand-in uses the same dependency.
+    # A stand-in route that uses the same limits dependency as the real chat route.
     app = create_app(settings)
 
     @app.post("/_test/chat")

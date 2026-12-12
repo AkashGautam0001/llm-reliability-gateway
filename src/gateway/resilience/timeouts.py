@@ -13,7 +13,7 @@ The layers, from the routing config's ``timeouts`` for the candidate:
   falling back, so from then on only the idle gap and the deadline apply. A two-minute
   answer that keeps flowing is a success, not a timeout.
 
-Every layer is clamped to the request deadline (T36): no attempt outlives the request.
+Every layer is clamped to the request deadline: no attempt outlives the request.
 
 The socket-level limits (``CallTimeouts``) are only a backstop for these: the
 ``asyncio.timeout`` around each await is what decides, so the rules don't depend on

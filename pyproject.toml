@@ -28,6 +28,7 @@ packages = ["src/gateway"]
 
 [dependency-groups]
 dev = [
+    "hypothesis>=6.173.2",
     "mypy>=2.4.1",
     "openai>=3.66.0",
     "pre-commit>=4.7.0",

@@ -1,8 +1,7 @@
 """``GET /v1/models`` and ``GET /v1/models/{model}``: the aliases clients can use.
 
 Clients see aliases (``fast``, ``smart``), never the provider models behind them: which
-provider serves an alias is the gateway's decision and may change without notice. Later
-(T54) the list is filtered to what the caller's API key may use.
+provider serves an alias is the gateway's decision and may change without notice.
 """
 
 from fastapi import APIRouter

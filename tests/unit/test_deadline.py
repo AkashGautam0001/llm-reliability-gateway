@@ -157,3 +157,13 @@ def test_error_message_truncates_what_the_client_sent() -> None:
     with pytest.raises(InvalidDeadlineError) as info:
         parse("x" * 10_000)
     assert len(info.value.message) < 200
+
+
+def test_fits_is_strict_and_exact_on_the_clocks_scale() -> None:
+    clock = FakeClock()
+    budget = 1.0126491361313286  # remaining() rounds this up past the budget: found by Hypothesis
+    deadline = Deadline.after(budget, clock=clock)
+    assert deadline.fits(budget - 0.001)
+    assert not deadline.fits(budget)  # ending exactly at the deadline is too late
+    clock.advance(budget - 0.001)
+    assert not deadline.expired

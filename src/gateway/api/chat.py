@@ -59,7 +59,7 @@ async def create_chat_completion(
     """
     request = to_domain(body)
     # Only the first candidate for now: retrying and falling back through the rest of the
-    # list is the executor's job (Days 5-6).
+    # list is the executor's job.
     candidate = routes.candidates(request.model, request, streaming=body.stream)[0]
     provider = providers[candidate.provider]
     # Recorded before the call, so a failed attempt still shows in the headers.

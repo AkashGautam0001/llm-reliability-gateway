@@ -53,6 +53,15 @@ class Deadline:
     def expired(self) -> bool:
         return self.clock.monotonic() >= self.expires_at
 
+    def fits(self, seconds: float) -> bool:
+        """Whether ``seconds`` from now is still before the deadline.
+
+        Compared on the clock's own scale (``now + seconds < expires_at``), not as
+        ``seconds < remaining()``: the subtraction in ``remaining()`` rounds, and a wait
+        of exactly the time left could pass that test yet end *at* the deadline.
+        """
+        return self.clock.monotonic() + seconds < self.expires_at
+
     def clamp(self, timeout_s: float) -> float:
         """``timeout_s``, or less if the deadline comes first.
 

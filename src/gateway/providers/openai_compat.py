@@ -1,7 +1,7 @@
 """The OpenAI chat-completions wire format, from the adapter's side.
 
-Shared by every adapter whose upstream speaks this format: the mock now, OpenAI itself
-in T25, and any OpenAI-compatible server later. Three jobs:
+Shared by every adapter whose upstream speaks this format: the mock, OpenAI itself,
+and any other OpenAI-compatible server. Three jobs:
 
 * build the upstream request body from a ``ChatRequest``;
 * parse a 2xx body into a ``ChatResult`` (or fail with MALFORMED);
