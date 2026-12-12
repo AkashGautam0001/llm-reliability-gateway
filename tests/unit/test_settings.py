@@ -108,3 +108,26 @@ def test_settings_are_immutable() -> None:
 
 def test_get_settings_is_cached() -> None:
     assert get_settings() is get_settings()
+
+
+def test_deadline_defaults_and_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert (load().deadline.default_s, load().deadline.max_s) == (60, 300)
+    monkeypatch.setenv("GATEWAY_DEADLINE__DEFAULT_S", "20")
+    monkeypatch.setenv("GATEWAY_DEADLINE__MAX_S", "90")
+    assert (load().deadline.default_s, load().deadline.max_s) == (20, 90)
+
+
+@pytest.mark.parametrize(
+    ("name", "value"), [("GATEWAY_DEADLINE__DEFAULT_S", "0"), ("GATEWAY_DEADLINE__MAX_S", "-1")]
+)
+def test_deadline_must_be_positive(monkeypatch: pytest.MonkeyPatch, name: str, value: str) -> None:
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ValidationError):
+        load()
+
+
+def test_default_deadline_may_not_exceed_the_max(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GATEWAY_DEADLINE__DEFAULT_S", "120")
+    monkeypatch.setenv("GATEWAY_DEADLINE__MAX_S", "60")
+    with pytest.raises(ValidationError, match="must not exceed max_s"):
+        load()

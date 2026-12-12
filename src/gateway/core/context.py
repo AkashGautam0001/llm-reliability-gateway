@@ -9,6 +9,7 @@ access-log line when the response starts.
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 
+from gateway.core.deadline import Deadline
 from gateway.domain import Usage
 
 REQUEST_ID_HEADER = "x-request-id"
@@ -44,6 +45,10 @@ class RequestContext:
     # answer was received at all.
     usage: Usage | None = None
     usage_estimated: bool = False
+    # Set once by the ``request_deadline`` dependency. On the context so that code deep
+    # in the call path (the executor, an adapter) can ask how much time is left without
+    # every function in between passing it along.
+    deadline: Deadline | None = None
     _first_provider: str | None = field(default=None, repr=False)
 
     def record_attempt(self, provider: str, model: str) -> None:
@@ -71,16 +76,18 @@ class RequestContext:
             headers[MODEL_HEADER] = self.model
         return headers
 
-    def log_fields(self) -> dict[str, str | int | bool]:
+    def log_fields(self) -> dict[str, str | int | float | bool]:
         """Extra fields for the access-log line."""
         if not self.attempts:
             return {}
-        fields: dict[str, str | int | bool] = {
+        fields: dict[str, str | int | float | bool] = {
             "provider": self.provider or "",
             "model": self.model or "",
             "attempts": self.attempts,
             "fallback_used": self.fallback_used,
         }
+        if self.deadline is not None:
+            fields["deadline_s"] = self.deadline.budget_s
         if self.stream_outcome is not None:
             fields["stream_outcome"] = self.stream_outcome
         if self.usage is not None:

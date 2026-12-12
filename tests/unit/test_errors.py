@@ -9,6 +9,7 @@ TAXONOMY: list[tuple[type[GatewayError], int, str, str, bool]] = [
     (errors.RequestTooLargeError, 413, "invalid_request_error", "request_too_large", False),
     (errors.TooManyMessagesError, 400, "invalid_request_error", "too_many_messages", False),
     (errors.ContentTooLongError, 400, "invalid_request_error", "content_too_long", False),
+    (errors.InvalidDeadlineError, 400, "invalid_request_error", "invalid_deadline", False),
     (
         errors.MaxTokensTooLargeError,
         400,

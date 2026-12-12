@@ -100,6 +100,11 @@ class MaxTokensTooLargeError(InvalidRequestError):
     default_message = "The requested output token limit is too large."
 
 
+class InvalidDeadlineError(InvalidRequestError):
+    code = "invalid_deadline"
+    default_message = "X-Request-Deadline must be a positive number of seconds."
+
+
 class ContentPolicyError(InvalidRequestError):
     code = "content_policy_violation"
     default_message = "The provider refused this request under its content policy."

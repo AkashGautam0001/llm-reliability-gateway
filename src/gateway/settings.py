@@ -33,6 +33,24 @@ class LimitsSettings(BaseModel):
     max_output_tokens: int = Field(default=16_384, ge=1)
 
 
+class DeadlineSettings(BaseModel):
+    """How long one request may take in total, across every attempt and fallback."""
+
+    # Used when the client sends no X-Request-Deadline. Generous, because one long
+    # non-streamed answer can legitimately take a minute.
+    default_s: float = Field(default=60.0, gt=0)
+    # A client asking for more is capped here, so no request ties up a connection,
+    # a bulkhead slot and a budget reservation forever.
+    max_s: float = Field(default=300.0, gt=0)
+
+    @model_validator(mode="after")
+    def _default_within_max(self) -> "DeadlineSettings":
+        if self.default_s > self.max_s:
+            msg = f"deadline.default_s ({self.default_s}) must not exceed max_s ({self.max_s})"
+            raise ValueError(msg)
+        return self
+
+
 class HttpClientSettings(BaseModel):
     """The one outbound HTTP client shared by every provider adapter."""
 
@@ -92,6 +110,7 @@ class Settings(BaseSettings):
     server: ServerSettings = ServerSettings()
     log: LogSettings = LogSettings()
     limits: LimitsSettings = LimitsSettings()
+    deadline: DeadlineSettings = DeadlineSettings()
     http: HttpClientSettings = HttpClientSettings()
     # Relative paths are resolved from the working directory (/app in the container).
     routing_config: Path = Path("config/routing.yaml")

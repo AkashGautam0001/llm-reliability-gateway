@@ -5,7 +5,9 @@ from typing import Annotated
 
 from fastapi import Depends, Request
 
+from gateway.core.clock import Clock
 from gateway.core.context import RequestContext, current_request_context
+from gateway.core.deadline import DEADLINE_HEADER, Deadline, parse_deadline_header
 from gateway.providers import Provider
 from gateway.routing import Router
 from gateway.settings import Settings
@@ -51,3 +53,34 @@ async def request_context() -> RequestContext:
 
 
 RequestContextDep = Annotated[RequestContext, Depends(request_context)]
+
+
+async def get_clock(request: Request) -> Clock:
+    """The app's clock. Tests swap it: ``app.dependency_overrides[get_clock] = ...``."""
+    clock: Clock = request.app.state.clock
+    return clock
+
+
+ClockDep = Annotated[Clock, Depends(get_clock)]
+
+
+async def request_deadline(
+    request: Request, settings: SettingsDep, clock: ClockDep, context: RequestContextDep
+) -> Deadline:
+    """This request's deadline, from ``X-Request-Deadline`` or the configured default.
+
+    Also stored on the request context, where the rest of the call path finds it. The
+    clock starts here, after the body has been read: for the bodies we accept (a few
+    MiB at most, see ``BodySizeLimitMiddleware``) that read is short next to a model call.
+    """
+    budget_s = parse_deadline_header(
+        request.headers.get(DEADLINE_HEADER),
+        default_s=settings.deadline.default_s,
+        max_s=settings.deadline.max_s,
+    )
+    deadline = Deadline.after(budget_s, clock=clock)
+    context.deadline = deadline
+    return deadline
+
+
+DeadlineDep = Annotated[Deadline, Depends(request_deadline)]

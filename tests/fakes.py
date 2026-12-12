@@ -72,3 +72,23 @@ class FakeProvider:
                 yield item
         finally:
             self.closed += 1
+
+
+class FakeClock:
+    """A ``Clock`` whose time moves only when a test calls ``advance``.
+
+    Starts at an arbitrary non-zero time, like the real monotonic clock, so no code can
+    get away with assuming the clock starts at 0.
+    """
+
+    def __init__(self, start: float = 1_000.0) -> None:
+        self.now = start
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        if seconds < 0:
+            msg = "a monotonic clock never goes backwards"
+            raise ValueError(msg)
+        self.now += seconds

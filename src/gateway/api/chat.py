@@ -6,7 +6,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import Response, StreamingResponse
 
 from gateway.api.convert import to_chat_completion, to_domain
-from gateway.api.dependencies import ProvidersDep, RequestContextDep, RouterDep
+from gateway.api.dependencies import DeadlineDep, ProvidersDep, RequestContextDep, RouterDep
 from gateway.api.limits import LimitedChatRequest
 from gateway.api.streaming import (
     CLIENT_CLOSED_REQUEST,
@@ -36,6 +36,7 @@ async def create_chat_completion(
     routes: RouterDep,
     providers: ProvidersDep,
     context: RequestContextDep,
+    deadline: DeadlineDep,
 ) -> ChatCompletion | Response:
     """Create a chat completion.
 
@@ -49,6 +50,10 @@ async def create_chat_completion(
     error response; a failure after it becomes an error event in the stream. A client
     that leaves during that wait cancels the upstream call; after it, the server notices
     and cancels the stream (see ``sse_body``).
+
+    ``deadline`` (from ``X-Request-Deadline``) is fixed here, before any upstream call,
+    and also stored on ``context``. Timeouts (T37) and the attempt executor (T40) take
+    their time from it, so no attempt or fallback outlives the request.
     """
     request = to_domain(body)
     # Only the first candidate for now: retrying and falling back through the rest of the

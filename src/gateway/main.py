@@ -10,6 +10,7 @@ from gateway.api import chat, health, models
 from gateway.api.errors import register_exception_handlers
 from gateway.api.limits import BodySizeLimitMiddleware
 from gateway.api.middleware import RequestContextMiddleware
+from gateway.core.clock import SYSTEM_CLOCK
 from gateway.core.logging import configure_logging
 from gateway.providers import Provider
 from gateway.providers.anthropic import AnthropicProvider
@@ -66,6 +67,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_url="/openapi.json" if show_docs else None,
     )
     app.state.settings = settings
+    app.state.clock = SYSTEM_CLOCK  # tests override get_clock instead
     register_exception_handlers(app)
     app.include_router(health.router)
     app.include_router(chat.router)
