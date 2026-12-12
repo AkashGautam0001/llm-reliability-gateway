@@ -9,6 +9,7 @@ from gateway.core.clock import Clock
 from gateway.core.context import RequestContext, current_request_context
 from gateway.core.deadline import DEADLINE_HEADER, Deadline, parse_deadline_header
 from gateway.providers import Provider
+from gateway.resilience.executor import Executor
 from gateway.routing import Router
 from gateway.settings import Settings
 
@@ -84,3 +85,16 @@ async def request_deadline(
 
 
 DeadlineDep = Annotated[Deadline, Depends(request_deadline)]
+
+
+async def get_executor(
+    providers: ProvidersDep, routes: RouterDep, clock: ClockDep, context: RequestContextDep
+) -> Executor:
+    """A fresh executor for this request, with the routing config's retry settings.
+
+    Tests override it to inject a seeded or instant backoff.
+    """
+    return Executor(providers, routes.config.retry, clock=clock, context=context)
+
+
+ExecutorDep = Annotated[Executor, Depends(get_executor)]

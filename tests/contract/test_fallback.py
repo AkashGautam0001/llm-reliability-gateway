@@ -1,0 +1,182 @@
+"""Retries and fallback end to end: the real gateway app in front of two real mock
+providers on sockets, a primary and a backup, each with its own faults.
+
+The gateway only knows one mock provider (``mock``), so the second is wired in by
+overriding the provider map and the router. Everything else is the shipped request
+path: the executor, the adapters, timeouts, headers and the access log.
+"""
+
+import io
+import json
+import logging
+from collections.abc import AsyncIterator, Iterator
+from typing import Any
+
+import httpx2
+import pytest
+from fastapi import FastAPI
+from pydantic import AnyHttpUrl
+
+from gateway.api.dependencies import get_providers, get_router
+from gateway.providers.mock import MockProvider
+from gateway.routing import Router
+from gateway.routing.config import parse_routing_config
+from gateway.settings import MockProviderSettings
+
+URL = "/v1/chat/completions"
+CHAT: dict[str, Any] = {"model": "fast", "messages": [{"role": "user", "content": "Tell me"}]}
+STREAM = {**CHAT, "stream": True}
+SHORT = {"connect_s": 1, "ttft_s": 1, "idle_s": 1, "total_s": 2}
+
+ROUTING = {
+    "version": 1,
+    "aliases": {
+        "fast": {
+            "candidates": [
+                {"provider": "primary", "model": "mock-small", "timeouts": SHORT},
+                {"provider": "backup", "model": "mock-small", "timeouts": SHORT},
+            ]
+        }
+    },
+    "models": {
+        "primary": {"mock-small": {"capabilities": ["streaming"], "context_window": 16000}},
+        "backup": {"mock-small": {"capabilities": ["streaming"], "context_window": 16000}},
+    },
+    # Quick backoff, so the retry before the fallback costs milliseconds.
+    "retry": {"max_attempts": 3, "base_s": 0.01, "cap_s": 0.05},
+}
+
+
+@pytest.fixture
+async def http_client() -> AsyncIterator[httpx2.AsyncClient]:
+    async with httpx2.AsyncClient() as client:
+        yield client
+
+
+@pytest.fixture
+def two_providers(
+    app: FastAPI, live_url: str, backup_live_url: str, http_client: httpx2.AsyncClient
+) -> Iterator[None]:
+    def settings(url: str) -> MockProviderSettings:
+        return MockProviderSettings(base_url=AnyHttpUrl(f"{url}/v1"))
+
+    providers = {
+        "primary": MockProvider(http_client, settings(live_url), name="primary"),
+        "backup": MockProvider(http_client, settings(backup_live_url), name="backup"),
+    }
+    router = Router(parse_routing_config(ROUTING))
+    app.dependency_overrides[get_providers] = lambda: providers
+    app.dependency_overrides[get_router] = lambda: router
+    yield
+    app.dependency_overrides.clear()
+
+
+def admin_for(url: str) -> Iterator[httpx2.Client]:
+    with httpx2.Client(base_url=url) as admin:
+        admin.delete("/_mock/faults")
+        admin.delete("/_mock/stats")
+        yield admin
+        admin.delete("/_mock/faults")
+
+
+@pytest.fixture
+def primary(live_url: str) -> Iterator[httpx2.Client]:
+    yield from admin_for(live_url)
+
+
+@pytest.fixture
+def backup(backup_live_url: str) -> Iterator[httpx2.Client]:
+    yield from admin_for(backup_live_url)
+
+
+@pytest.fixture
+def log_buffer(app: FastAPI) -> io.StringIO:
+    [handler] = logging.getLogger().handlers
+    assert isinstance(handler, logging.StreamHandler)
+    buffer = io.StringIO()
+    handler.setStream(buffer)
+    return buffer
+
+
+def access_line(buffer: io.StringIO) -> dict[str, Any]:
+    [line] = [
+        record
+        for record in map(json.loads, buffer.getvalue().splitlines())
+        if record["logger"] == "gateway.access"
+    ]
+    return line
+
+
+def down(admin: httpx2.Client, status: int = 500) -> None:
+    admin.put("/_mock/faults", json={"error_rate": 1.0, "error_status": status}).raise_for_status()
+
+
+pytestmark = pytest.mark.usefixtures("two_providers")
+
+
+async def test_primary_500_is_served_by_the_fallback(
+    client: httpx2.AsyncClient,
+    primary: httpx2.Client,
+    backup: httpx2.Client,
+    log_buffer: io.StringIO,
+) -> None:
+    down(primary, 500)
+
+    response = await client.post(URL, json=CHAT)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["choices"][0]["message"]["content"].startswith("Mock reply to")
+    assert response.headers["x-fallback-used"] == "true"
+    assert response.headers["x-gateway-provider"] == "backup"
+    # The primary, its one retry (the last attempt is kept for the fallback), the backup.
+    assert response.headers["x-attempts"] == "3"
+    trail = [
+        (step["provider"], step["outcome"], step.get("action"), step.get("limit"))
+        for step in access_line(log_buffer)["attempt_log"]
+    ]
+    assert trail == [
+        ("primary", "server", "retry", None),
+        ("primary", "server", "fallback", "attempts"),
+        ("backup", "ok", None, None),
+    ]
+
+
+async def test_a_streamed_request_falls_back_before_the_first_token(
+    client: httpx2.AsyncClient, primary: httpx2.Client, backup: httpx2.Client
+) -> None:
+    down(primary, 503)
+
+    async with client.stream("POST", URL, json=STREAM) as response:
+        assert response.status_code == 200
+        assert response.headers["x-fallback-used"] == "true"
+        assert response.headers["x-gateway-provider"] == "backup"
+        events = [line async for line in response.aiter_lines() if line.startswith("data: ")]
+
+    assert events[-1] == "data: [DONE]"
+    assert backup.get("/_mock/stats").json()["completed"] == 1
+
+
+async def test_a_bad_request_is_not_sent_to_the_fallback(
+    client: httpx2.AsyncClient, primary: httpx2.Client, backup: httpx2.Client
+) -> None:
+    down(primary, 400)
+
+    response = await client.post(URL, json=CHAT)
+
+    assert response.status_code == 400
+    assert response.headers["x-attempts"] == "1"
+    assert response.headers["x-fallback-used"] == "false"
+
+
+async def test_when_everything_is_down_the_last_error_is_reported(
+    client: httpx2.AsyncClient, primary: httpx2.Client, backup: httpx2.Client
+) -> None:
+    down(primary, 500)
+    down(backup, 503)
+
+    response = await client.post(URL, json=CHAT)
+
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == "upstream_error"
+    assert response.headers["x-attempts"] == "3"
+    assert response.headers["x-gateway-provider"] == "backup"

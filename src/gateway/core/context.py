@@ -19,6 +19,39 @@ ATTEMPTS_HEADER = "x-attempts"
 FALLBACK_HEADER = "x-fallback-used"
 
 
+@dataclass(frozen=True, slots=True)
+class AttemptRecord:
+    """One upstream attempt and what the gateway did next. The attempt trail in the access
+    log is a list of these: enough to see "500, retried, 500, fell back, ok" at a glance."""
+
+    provider: str
+    model: str
+    outcome: str  # "ok", or the failure's ErrorCategory value ("server", "timeout"...)
+    duration_ms: float
+    action: str | None = None  # after a failure: "retry", "fallback" or "fail"
+    reason: str | None = None  # the failure's classification, e.g. "server_error"
+    # Set when a limit overrode that classification: "attempts", "deadline", "candidates".
+    limit: str | None = None
+
+    def log_entry(self) -> dict[str, str | float]:
+        entry: dict[str, str | float] = {
+            "provider": self.provider,
+            "model": self.model,
+            "outcome": self.outcome,
+            "duration_ms": self.duration_ms,
+        }
+        if self.action is not None:
+            entry["action"] = self.action
+        if self.reason is not None:
+            entry["reason"] = self.reason
+        if self.limit is not None:
+            entry["limit"] = self.limit
+        return entry
+
+
+LogValue = str | int | float | bool | list[dict[str, str | float]]
+
+
 @dataclass(slots=True)
 class RequestContext:
     """What the gateway did to serve one request.
@@ -49,13 +82,19 @@ class RequestContext:
     # in the call path (the executor, an adapter) can ask how much time is left without
     # every function in between passing it along.
     deadline: Deadline | None = None
-    _first_provider: str | None = field(default=None, repr=False)
+    # Every upstream attempt in order, appended by the executor as each one ends.
+    attempt_log: list[AttemptRecord] = field(default_factory=list)
+    _first_candidate: tuple[str, str] | None = field(default=None, repr=False)
 
     def record_attempt(self, provider: str, model: str) -> None:
-        """Call just before each upstream call, so a failed attempt is reported too."""
+        """Call just before each upstream call, so a failed attempt is reported too.
+
+        A fallback is any attempt at a different candidate than the first: another
+        provider, or another model of the same provider. A retry of the same one isn't.
+        """
         if self.attempts == 0:
-            self._first_provider = provider
-        elif provider != self._first_provider:
+            self._first_candidate = (provider, model)
+        elif (provider, model) != self._first_candidate:
             self.fallback_used = True
         self.attempts += 1
         self.provider = provider
@@ -76,16 +115,18 @@ class RequestContext:
             headers[MODEL_HEADER] = self.model
         return headers
 
-    def log_fields(self) -> dict[str, str | int | float | bool]:
+    def log_fields(self) -> dict[str, LogValue]:
         """Extra fields for the access-log line."""
         if not self.attempts:
             return {}
-        fields: dict[str, str | int | float | bool] = {
+        fields: dict[str, LogValue] = {
             "provider": self.provider or "",
             "model": self.model or "",
             "attempts": self.attempts,
             "fallback_used": self.fallback_used,
         }
+        if self.attempt_log:
+            fields["attempt_log"] = [record.log_entry() for record in self.attempt_log]
         if self.deadline is not None:
             fields["deadline_s"] = self.deadline.budget_s
         if self.stream_outcome is not None:

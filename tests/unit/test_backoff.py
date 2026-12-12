@@ -91,7 +91,9 @@ def test_wait_sleeps_only_when_the_retry_still_fits_the_deadline(
         assert not deadline.expired  # time is left for the retry itself
     else:
         assert sleeper.slept == []
-        assert expected >= budget_s
+        # Sleeping would have ended at or past the deadline. Stated on the clock's scale,
+        # as the code compares: in plain durations float rounding can disagree.
+        assert clock.monotonic() + expected >= deadline.expires_at
 
 
 # --- examples ---------------------------------------------------------------------------------

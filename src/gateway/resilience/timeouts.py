@@ -21,7 +21,7 @@ how a particular adapter or HTTP client counts time.
 """
 
 import asyncio
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator
 
 from gateway.core.deadline import Deadline
 from gateway.domain import ChatChunk, ChatRequest, ChatResult, ErrorCategory, ProviderError
@@ -82,7 +82,7 @@ async def stream_within(
     model: str,
     timeouts: Timeouts,
     deadline: Deadline,
-) -> AsyncIterator[ChatChunk]:
+) -> AsyncGenerator[ChatChunk, None]:
     """``provider.stream``, with the first chunk bounded by ``min(ttft_s, total_s)`` and
     each later chunk by ``idle_s``, all clamped to the deadline.
 

@@ -6,7 +6,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import Response, StreamingResponse
 
 from gateway.api.convert import to_chat_completion, to_domain
-from gateway.api.dependencies import DeadlineDep, ProvidersDep, RequestContextDep, RouterDep
+from gateway.api.dependencies import DeadlineDep, ExecutorDep, RequestContextDep, RouterDep
 from gateway.api.limits import LimitedChatRequest
 from gateway.api.streaming import (
     CLIENT_CLOSED_REQUEST,
@@ -18,7 +18,6 @@ from gateway.api.streaming import (
 )
 from gateway.core.ids import new_completion_id
 from gateway.domain import UsageMeter
-from gateway.resilience.timeouts import complete_within, stream_within
 from gateway.schemas.chat import ChatCompletion
 
 router = APIRouter(tags=["chat"])
@@ -35,7 +34,7 @@ async def create_chat_completion(
     http_request: Request,
     body: LimitedChatRequest,
     routes: RouterDep,
-    providers: ProvidersDep,
+    executor: ExecutorDep,
     context: RequestContextDep,
     deadline: DeadlineDep,
 ) -> ChatCompletion | Response:
@@ -43,47 +42,32 @@ async def create_chat_completion(
 
     By the time this runs, FastAPI has validated the body against the schema and the
     limits dependency has checked its size. The router turns the alias in ``model`` into
-    ordered candidates. A ``ProviderError`` raised here is turned into the client's error
-    by its handler.
+    ordered candidates, and the executor works through them: retrying, falling back,
+    each attempt under its timeouts and all of them under ``deadline`` (from
+    ``X-Request-Deadline``). A ``ProviderError`` that ends the loop is turned into the
+    client's error by its handler.
 
     With ``stream=true`` the answer is an SSE stream (see ``gateway.api.streaming``). The
-    provider's first chunk is awaited here, so a failure before it is still an ordinary
-    error response; a failure after it becomes an error event in the stream. A client
-    that leaves during that wait cancels the upstream call; after it, the server notices
-    and cancels the stream (see ``sse_body``).
-
-    ``deadline`` (from ``X-Request-Deadline``) is fixed here, before any upstream call,
-    and also stored on ``context``. The candidate's timeouts (connect, first token, idle
-    gap, total; see ``gateway.resilience.timeouts``) are each clamped to it, so a hung
-    provider ends in a 504 (or, mid-stream, an error event) instead of hanging the client.
+    first chunk is awaited here, across every retry and fallback, so a failure before it
+    is still an ordinary error response; a failure after it becomes an error event in the
+    stream, with no fallback. A client that leaves during that wait cancels the upstream
+    call; after it, the server notices and cancels the stream (see ``sse_body``).
     """
     request = to_domain(body)
-    # Only the first candidate for now: retrying and falling back through the rest of the
-    # list is the executor's job.
-    candidate = routes.candidates(request.model, request, streaming=body.stream)[0]
-    provider = providers[candidate.provider]
-    # Recorded before the call, so a failed attempt still shows in the headers.
-    context.record_attempt(candidate.provider, candidate.model)
+    candidates = routes.candidates(request.model, request, streaming=body.stream)
     completion_id, created = new_completion_id(), int(time.time())
     if not body.stream:
-        result = await complete_within(
-            provider,
-            request,
-            model=candidate.model,
-            timeouts=candidate.timeouts,
-            deadline=deadline,
-        )
+        result = await executor.complete(request, candidates, deadline)
         context.record_usage(result.usage, estimated=False)
         return to_chat_completion(result, id=completion_id, created=created)
 
-    chunks = stream_within(
-        provider, request, model=candidate.model, timeouts=candidate.timeouts, deadline=deadline
-    )
+    chunks = executor.stream(request, candidates, deadline)
     # Before answering: a failure here is still an ordinary error response.
     try:
         first = await first_chunk(chunks, http_request.receive)
     except ClientDisconnectedError:
         return Response(status_code=CLIENT_CLOSED_REQUEST)  # for the log: nobody reads it
+    served_by = executor.served_by
     include_usage = body.stream_options is not None and body.stream_options.include_usage
     return StreamingResponse(
         sse_body(
@@ -91,7 +75,8 @@ async def create_chat_completion(
             chunks,
             id=completion_id,
             created=created,
-            model=candidate.model,
+            # The candidate that answered; the first one if the stream was empty.
+            model=(served_by or candidates[0]).model,
             include_usage=include_usage,
             meter=UsageMeter.for_request(request),
         ),

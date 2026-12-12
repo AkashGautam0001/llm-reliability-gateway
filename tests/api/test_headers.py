@@ -92,6 +92,15 @@ def test_another_provider_is_a_fallback_and_the_latest_is_reported() -> None:
     assert headers["x-gateway-provider"] == "openai"
 
 
+def test_another_model_of_the_same_provider_is_a_fallback() -> None:
+    context = RequestContext(request_id="r1")
+
+    context.record_attempt("mock", "mock-large")
+    context.record_attempt("mock", "mock-small")
+
+    assert context.fallback_used is True
+
+
 def test_why_the_context_is_one_mutable_object() -> None:
     """Code running in a *copied* context (a thread-pool dependency, a child task) can't
     change what the original sees with ``var.set()``, but it can mutate a shared object."""
@@ -137,7 +146,7 @@ async def test_failed_attempt_is_still_reported(
 
     assert response.status_code == 502
     assert response.headers["x-gateway-provider"] == "mock"
-    assert response.headers["x-attempts"] == "1"
+    assert response.headers["x-attempts"] == "3"  # retried, all reported
     assert response.json()["error"]["request_id"] == response.headers["x-request-id"]
 
 

@@ -12,11 +12,13 @@ quick fix to make the suite pass.
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import httpx2
 import openai
 import pytest
+import yaml
 from pydantic import AnyHttpUrl
 
 from gateway.settings import LimitsSettings, MockProviderSettings, Settings
@@ -25,13 +27,35 @@ URL = "/v1/chat/completions"
 ERROR_KEYS = {"type", "code", "message", "request_id", "retryable"}
 GATEWAY_HEADERS = ("x-gateway-provider", "x-gateway-model", "x-attempts", "x-fallback-used")
 UPSTREAM_TIMEOUT_S = 0.5
+MAX_ATTEMPTS = 3
 
 
 @pytest.fixture
-def settings(live_url: str) -> Settings:
+def routing_config(tmp_path: Path) -> Path:
+    """The shipped routing config, with short timeouts and backoff so failures are quick."""
+    config = yaml.safe_load(Path("config/routing.yaml").read_text(encoding="utf-8"))
+    short = {
+        "connect_s": UPSTREAM_TIMEOUT_S,
+        "ttft_s": UPSTREAM_TIMEOUT_S,
+        "idle_s": UPSTREAM_TIMEOUT_S,
+        "total_s": UPSTREAM_TIMEOUT_S,
+    }
+    for alias in config["aliases"].values():
+        for candidate in alias["candidates"]:
+            candidate["timeouts"] = short
+    # A Retry-After longer than cap_s isn't waited for: the 2 s one below is not retried.
+    config["retry"] = {"max_attempts": MAX_ATTEMPTS, "base_s": 0.01, "cap_s": 0.05}
+    path = tmp_path / "routing.yaml"
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def settings(live_url: str, routing_config: Path) -> Settings:
     return Settings(
         _env_file=None,
         env="test",
+        routing_config=routing_config,
         limits=LimitsSettings(
             max_body_bytes=4096, max_messages=4, max_content_chars=200, max_output_tokens=100
         ),
@@ -238,20 +262,31 @@ class Upstream:
     type_: str
     code: str
     retryable: bool
+    # Upstream attempts the client is told about (X-Attempts). `fast` has one candidate,
+    # so transient failures are retried up to MAX_ATTEMPTS and the rest are tried once.
+    attempts: int
 
 
+R = MAX_ATTEMPTS
 UPSTREAM_ERRORS = {
-    "500": Upstream({"error_status": 500}, 502, "api_error", "upstream_error", True),
-    "503": Upstream({"error_status": 503}, 502, "api_error", "upstream_error", True),
-    "408": Upstream({"error_status": 408}, 504, "api_error", "upstream_timeout", True),
+    "500": Upstream({"error_status": 500}, 502, "api_error", "upstream_error", True, R),
+    "503": Upstream({"error_status": 503}, 502, "api_error", "upstream_error", True, R),
+    "408": Upstream({"error_status": 408}, 504, "api_error", "upstream_timeout", True, R),
     "429": Upstream(
-        {"error_status": 429, "retry_after_s": 2}, 503, "api_error", "upstream_rate_limited", True
+        {"error_status": 429, "retry_after_s": 2},
+        503,
+        "api_error",
+        "upstream_rate_limited",
+        True,
+        1,  # a 2 s wait is longer than we wait for: no retry
     ),
-    "400": Upstream({"error_status": 400}, 400, "invalid_request_error", "invalid_request", False),
-    "401-our-key": Upstream({"error_status": 401}, 500, "api_error", "internal_error", False),
-    "malformed": Upstream({"failure": "malformed"}, 502, "api_error", "upstream_error", True),
-    "connection-reset": Upstream({"failure": "reset"}, 502, "api_error", "upstream_error", True),
-    "hang": Upstream({"failure": "hang"}, 504, "api_error", "upstream_timeout", True),
+    "400": Upstream(
+        {"error_status": 400}, 400, "invalid_request_error", "invalid_request", False, 1
+    ),
+    "401-our-key": Upstream({"error_status": 401}, 500, "api_error", "internal_error", False, 1),
+    "malformed": Upstream({"failure": "malformed"}, 502, "api_error", "upstream_error", True, 1),
+    "connection-reset": Upstream({"failure": "reset"}, 502, "api_error", "upstream_error", True, R),
+    "hang": Upstream({"failure": "hang"}, 504, "api_error", "upstream_timeout", True, R),
 }
 
 
@@ -267,9 +302,9 @@ async def test_upstream_failures(
         response, status=case.status, type_=case.type_, code=case.code, retryable=case.retryable
     )
     assert "Injected fault" not in error["message"]  # the provider's words stay internal
-    # The attempt that failed is reported.
+    # The attempts that failed are reported.
     assert response.headers["x-gateway-provider"] == "mock"
-    assert response.headers["x-attempts"] == "1"
+    assert response.headers["x-attempts"] == str(case.attempts)
 
 
 async def test_upstream_retry_after_is_passed_on(

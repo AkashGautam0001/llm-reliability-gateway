@@ -36,6 +36,8 @@ aliases:
       - provider: mock
         model: mock-small
         timeouts: {{ connect_s: 0.4, ttft_s: {TTFT_S}, idle_s: {IDLE_S}, total_s: {TOTAL_S} }}
+retry:
+  max_attempts: 1   # one attempt: these tests time a single attempt's layers
 models:
   mock:
     mock-small: {{ capabilities: [streaming], context_window: 16000 }}

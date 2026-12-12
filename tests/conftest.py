@@ -4,6 +4,7 @@ import os
 import threading
 import time
 from collections.abc import AsyncIterator, Iterator
+from contextlib import contextmanager
 
 import httpx2
 import pytest
@@ -76,14 +77,9 @@ async def client(app: FastAPI) -> AsyncIterator[httpx2.AsyncClient]:
         yield client
 
 
-@pytest.fixture(scope="module")
-def live_url() -> Iterator[str]:
-    """The mock served by a real Uvicorn in a background thread, on a free port.
-
-    Needed whenever a test depends on real network behaviour: in-process (ASGITransport)
-    the whole body is collected before the client sees it, a dropped connection is just a
-    Python exception, and client timeouts are not enforced.
-    """
+@contextmanager
+def serve_mock() -> Iterator[str]:
+    """Run a mock provider on a real Uvicorn in a background thread, on a free port."""
     config = uvicorn.Config(
         create_mock_app(), host="127.0.0.1", port=0, log_config=None, lifespan="off"
     )
@@ -95,6 +91,27 @@ def live_url() -> Iterator[str]:
         assert time.monotonic() < deadline, "mock server did not start"
         time.sleep(0.01)
     port = server.servers[0].sockets[0].getsockname()[1]
-    yield f"http://127.0.0.1:{port}"
-    server.should_exit = True
-    thread.join(timeout=10)
+    try:
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        server.should_exit = True
+        thread.join(timeout=10)
+
+
+@pytest.fixture(scope="module")
+def live_url() -> Iterator[str]:
+    """The mock served on a real socket.
+
+    Needed whenever a test depends on real network behaviour: in-process (ASGITransport)
+    the whole body is collected before the client sees it, a dropped connection is just a
+    Python exception, and client timeouts are not enforced.
+    """
+    with serve_mock() as url:
+        yield url
+
+
+@pytest.fixture(scope="module")
+def backup_live_url() -> Iterator[str]:
+    """A second, independent mock: a fallback provider whose faults are set separately."""
+    with serve_mock() as url:
+        yield url

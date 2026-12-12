@@ -1,0 +1,428 @@
+"""The attempt loop with fake providers: which attempts run, in what order, what is
+recorded, and when it stops. Backoff sleeps are recorded, never real."""
+
+import asyncio
+import inspect
+import random
+from collections.abc import AsyncIterator
+
+import pytest
+
+from gateway.core.context import RequestContext
+from gateway.core.deadline import Deadline
+from gateway.domain import (
+    ChatChunk,
+    ChatRequest,
+    ChatResult,
+    ErrorCategory,
+    FinishReason,
+    ProviderError,
+    Usage,
+)
+from gateway.domain.chat import Message, Role, TextPart
+from gateway.providers import CallTimeouts
+from gateway.resilience.backoff import Backoff
+from gateway.resilience.executor import Executor
+from gateway.routing.config import Candidate, RetryConfig
+from tests.fakes import FakeClock, FakeProvider
+
+REQUEST = ChatRequest(model="fast", messages=(Message(role=Role.USER, content=(TextPart("hi"),)),))
+
+
+def server_error(provider: str = "p", status: int = 500) -> ProviderError:
+    return ProviderError(ErrorCategory.SERVER, "down", provider=provider, status=status)
+
+
+class Scripted(FakeProvider):
+    """Each call takes the next outcome: a ``ProviderError`` to raise, or success.
+    When the script runs out, the last outcome repeats."""
+
+    def __init__(self, name: str, *outcomes: ProviderError | None) -> None:
+        super().__init__(name=name)
+        self.outcomes = list(outcomes) or [None]
+
+    def _next(self) -> ProviderError | None:
+        return self.outcomes.pop(0) if len(self.outcomes) > 1 else self.outcomes[0]
+
+    async def complete(
+        self, request: ChatRequest, *, model: str, timeouts: CallTimeouts | None = None
+    ) -> ChatResult:
+        self.calls.append((request, model))
+        outcome = self._next()
+        if outcome is not None:
+            raise outcome
+        return ChatResult(
+            model=model, content=self.name, finish_reason=FinishReason.STOP, usage=Usage(1, 1)
+        )
+
+    async def stream(
+        self, request: ChatRequest, *, model: str, timeouts: CallTimeouts | None = None
+    ) -> AsyncIterator[ChatChunk]:
+        self.calls.append((request, model))
+        outcome = self._next()
+        try:
+            if outcome is not None:
+                raise outcome
+            yield ChatChunk(content=self.name)
+            yield ChatChunk(finish_reason=FinishReason.STOP)
+        finally:
+            self.closed += 1
+
+
+class Sleeps:
+    def __init__(self) -> None:
+        self.slept: list[float] = []
+
+    async def __call__(self, seconds: float) -> None:
+        self.slept.append(seconds)
+
+
+def candidates(*providers: str) -> list[Candidate]:
+    return [Candidate(provider=name, model=f"{name}-model") for name in providers]
+
+
+def build(
+    *providers: FakeProvider,
+    max_attempts: int = 3,
+    base_s: float = 0.1,
+    cap_s: float = 1.0,
+    rng: random.Random | None = None,
+) -> tuple[Executor, RequestContext, Sleeps]:
+    sleeps = Sleeps()
+    context = RequestContext(request_id="r1")
+    retry = RetryConfig(max_attempts=max_attempts, base_s=base_s, cap_s=cap_s)
+    backoff = Backoff(base_s=base_s, cap_s=cap_s, rng=rng or random.Random(0), sleep=sleeps)
+    executor = Executor({p.name: p for p in providers}, retry, backoff=backoff, context=context)
+    return executor, context, sleeps
+
+
+def trail(context: RequestContext) -> list[tuple[str, str, str | None, str | None, str | None]]:
+    return [(r.provider, r.outcome, r.action, r.reason, r.limit) for r in context.attempt_log]
+
+
+def deadline() -> Deadline:
+    return Deadline.after(60)
+
+
+# --- non-streamed --------------------------------------------------------------------------------
+
+
+async def test_first_success_is_returned() -> None:
+    primary = Scripted("primary")
+    executor, context, sleeps = build(primary, Scripted("backup"))
+
+    result = await executor.complete(REQUEST, candidates("primary", "backup"), deadline())
+
+    assert result.content == "primary"
+    assert executor.served_by == candidates("primary")[0]
+    assert (context.attempts, context.fallback_used, sleeps.slept) == (1, False, [])
+    assert trail(context) == [("primary", "ok", None, None, None)]
+
+
+async def test_a_transient_failure_is_retried_after_a_backoff() -> None:
+    primary = Scripted("primary", server_error(), None)
+    executor, context, sleeps = build(primary, max_attempts=3)
+
+    result = await executor.complete(REQUEST, candidates("primary"), deadline())
+
+    assert result.content == "primary"
+    assert len(sleeps.slept) == 1 and 0 <= sleeps.slept[0] <= 0.1  # first window: base_s
+    assert context.fallback_used is False
+    assert trail(context) == [
+        ("primary", "server", "retry", "server_error", None),
+        ("primary", "ok", None, None, None),
+    ]
+
+
+async def test_retries_leave_an_attempt_for_each_fallback() -> None:
+    executor, context, _ = build(
+        Scripted("primary", server_error()), Scripted("backup"), max_attempts=3
+    )
+
+    result = await executor.complete(REQUEST, candidates("primary", "backup"), deadline())
+
+    assert result.content == "backup"
+    assert context.fallback_used is True
+    assert trail(context) == [
+        ("primary", "server", "retry", "server_error", None),
+        ("primary", "server", "fallback", "server_error", "attempts"),
+        ("backup", "ok", None, None, None),
+    ]
+
+
+async def test_more_candidates_than_attempts_means_no_retries() -> None:
+    providers = [Scripted(name, server_error()) for name in ("a", "b", "c", "d")]
+    executor, context, sleeps = build(*providers, max_attempts=3)
+
+    with pytest.raises(ProviderError):
+        await executor.complete(REQUEST, candidates("a", "b", "c", "d"), deadline())
+
+    assert [r.provider for r in context.attempt_log] == ["a", "b", "c"]
+    assert sleeps.slept == []
+    assert providers[3].calls == []
+    assert trail(context)[-1] == ("c", "server", "fail", "server_error", "attempts")
+
+
+async def test_a_fallback_decision_skips_the_retry() -> None:
+    auth = ProviderError(ErrorCategory.AUTH, "bad key", provider="primary", status=401)
+    executor, context, sleeps = build(Scripted("primary", auth), Scripted("backup"))
+
+    result = await executor.complete(REQUEST, candidates("primary", "backup"), deadline())
+
+    assert result.content == "backup"
+    assert sleeps.slept == []
+    assert trail(context)[0] == ("primary", "auth", "fallback", "provider_auth", None)
+
+
+async def test_a_fatal_error_stops_at_once() -> None:
+    bad = ProviderError(ErrorCategory.BAD_REQUEST, "too long", provider="primary", status=400)
+    backup = Scripted("backup")
+    executor, context, _ = build(Scripted("primary", bad), backup)
+
+    with pytest.raises(ProviderError) as info:
+        await executor.complete(REQUEST, candidates("primary", "backup"), deadline())
+
+    assert info.value is bad
+    assert backup.calls == []
+    assert executor.served_by is None
+    assert trail(context) == [("primary", "bad_request", "fail", "bad_request", None)]
+
+
+async def test_when_all_fail_the_last_error_is_raised() -> None:
+    last = server_error("backup", 503)
+    executor, context, _ = build(
+        Scripted("primary", server_error("primary")), Scripted("backup", last)
+    )
+
+    with pytest.raises(ProviderError) as info:
+        await executor.complete(REQUEST, candidates("primary", "backup"), deadline())
+
+    assert info.value is last
+    assert context.attempts == 3
+    assert trail(context)[-1] == ("backup", "server", "fail", "server_error", "attempts")
+
+
+async def test_a_fallback_with_none_left_fails() -> None:
+    auth = ProviderError(ErrorCategory.AUTH, "bad key", provider="only", status=401)
+    executor, context, _ = build(Scripted("only", auth))
+
+    with pytest.raises(ProviderError):
+        await executor.complete(REQUEST, candidates("only"), deadline())
+
+    assert trail(context) == [("only", "auth", "fail", "provider_auth", "candidates")]
+
+
+async def test_one_attempt_means_one_call() -> None:
+    backup = Scripted("backup")
+    executor, context, _ = build(Scripted("primary", server_error()), backup, max_attempts=1)
+
+    with pytest.raises(ProviderError):
+        await executor.complete(REQUEST, candidates("primary", "backup"), deadline())
+
+    assert backup.calls == []
+    assert trail(context) == [("primary", "server", "fail", "server_error", "attempts")]
+
+
+async def test_retry_after_is_waited_for() -> None:
+    limited = ProviderError(
+        ErrorCategory.RATE_LIMITED, "slow down", provider="primary", status=429, retry_after_s=0.8
+    )
+    executor, _, sleeps = build(Scripted("primary", limited, None), cap_s=1.0)
+
+    await executor.complete(REQUEST, candidates("primary"), deadline())
+
+    assert sleeps.slept and sleeps.slept[0] >= 0.8
+
+
+class MaxJitter(random.Random):
+    """Always the top of the backoff window."""
+
+    def uniform(self, a: float, b: float) -> float:
+        return b
+
+
+async def test_a_retry_whose_wait_misses_the_deadline_becomes_a_fallback() -> None:
+    clock = FakeClock()
+    executor, context, sleeps = build(
+        Scripted("primary", server_error()),
+        Scripted("backup"),
+        base_s=5,
+        cap_s=5,
+        rng=MaxJitter(),
+    )
+
+    result = await executor.complete(
+        REQUEST, candidates("primary", "backup"), Deadline.after(3, clock=clock)
+    )
+
+    assert result.content == "backup"
+    assert sleeps.slept == []
+    assert trail(context)[0] == ("primary", "server", "fallback", "server_error", "deadline")
+
+
+async def test_no_time_left_ends_the_loop() -> None:
+    clock = FakeClock()
+    backup = Scripted("backup")
+
+    class Slow(Scripted):
+        async def complete(
+            self, request: ChatRequest, *, model: str, timeouts: CallTimeouts | None = None
+        ) -> ChatResult:
+            clock.advance(10)  # the attempt uses up the whole deadline, then fails
+            return await super().complete(request, model=model, timeouts=timeouts)
+
+    executor, context, _ = build(Slow("primary", server_error()), backup)
+
+    with pytest.raises(ProviderError):
+        await executor.complete(
+            REQUEST, candidates("primary", "backup"), Deadline.after(5, clock=clock)
+        )
+
+    assert backup.calls == []
+    assert trail(context) == [("primary", "server", "fail", "deadline_exceeded", None)]
+
+
+async def test_attempt_durations_come_from_the_clock() -> None:
+    clock = FakeClock()
+
+    class Timed(Scripted):
+        async def complete(
+            self, request: ChatRequest, *, model: str, timeouts: CallTimeouts | None = None
+        ) -> ChatResult:
+            clock.advance(0.25)
+            return await super().complete(request, model=model, timeouts=timeouts)
+
+    context = RequestContext(request_id="r1")
+    executor = Executor({"p": Timed("p")}, RetryConfig(), clock=clock, context=context)
+
+    await executor.complete(REQUEST, candidates("p"), deadline())
+
+    assert context.attempt_log[0].duration_ms == 250.0
+
+
+async def test_works_without_a_request_context() -> None:
+    executor = Executor(
+        {"p": Scripted("p", server_error(), None)},
+        RetryConfig(base_s=0.001, cap_s=0.001),
+    )
+    result = await executor.complete(REQUEST, candidates("p"), deadline())
+    assert result.content == "p"
+
+
+async def test_no_candidates_is_a_bug() -> None:
+    executor, _, _ = build()
+    with pytest.raises(ValueError, match="at least one candidate"):
+        await executor.complete(REQUEST, [], deadline())
+
+
+# --- streamed ------------------------------------------------------------------------------------
+
+
+async def collect(chunks: AsyncIterator[ChatChunk]) -> list[str]:
+    return [chunk.content async for chunk in chunks if chunk.content]
+
+
+async def test_a_stream_falls_back_before_the_first_chunk() -> None:
+    primary = Scripted("primary", server_error())
+    executor, context, _ = build(primary, Scripted("backup"))
+
+    received = await collect(executor.stream(REQUEST, candidates("primary", "backup"), deadline()))
+
+    assert received == ["backup"]
+    assert executor.served_by == candidates("backup")[0]
+    assert context.fallback_used is True
+    assert primary.closed == 2  # both failed streams were closed
+
+
+class CutsAfterFirst(Scripted):
+    async def stream(
+        self, request: ChatRequest, *, model: str, timeouts: CallTimeouts | None = None
+    ) -> AsyncIterator[ChatChunk]:
+        self.calls.append((request, model))
+        try:
+            yield ChatChunk(content="partial")
+            raise server_error(self.name)
+        finally:
+            self.closed += 1
+
+
+async def test_after_the_first_chunk_there_is_no_fallback() -> None:
+    backup = Scripted("backup")
+    executor, context, _ = build(CutsAfterFirst("primary"), backup)
+    chunks = executor.stream(REQUEST, candidates("primary", "backup"), deadline())
+
+    assert (await anext(chunks)).content == "partial"
+    with pytest.raises(ProviderError):
+        await anext(chunks)
+
+    assert backup.calls == []
+    assert context.attempts == 1
+    assert trail(context) == [("primary", "ok", None, None, None)]  # the attempt started fine
+
+
+async def test_an_empty_stream_ends_quietly() -> None:
+    class Empty(Scripted):
+        async def stream(
+            self, request: ChatRequest, *, model: str, timeouts: CallTimeouts | None = None
+        ) -> AsyncIterator[ChatChunk]:
+            return
+            yield  # makes this a generator
+
+    executor, _, _ = build(Empty("p"))
+    assert await collect(executor.stream(REQUEST, candidates("p"), deadline())) == []
+    assert executor.served_by is not None
+
+
+async def test_a_stream_closed_early_closes_the_provider() -> None:
+    primary = Scripted("primary")
+    executor, _, _ = build(primary)
+    chunks = executor.stream(REQUEST, candidates("primary"), deadline())
+
+    await anext(chunks)
+    await chunks.aclose()  # type: ignore[attr-defined]
+
+    assert primary.closed == 1
+
+
+async def test_cancelling_the_wait_for_the_first_chunk_closes_the_provider() -> None:
+    started = asyncio.Event()
+    generators: list[AsyncIterator[ChatChunk]] = []
+
+    class Stalls(Scripted):
+        def stream(
+            self, request: ChatRequest, *, model: str, timeouts: CallTimeouts | None = None
+        ) -> AsyncIterator[ChatChunk]:
+            generators.append(self._stall())
+            return generators[-1]
+
+        async def _stall(self) -> AsyncIterator[ChatChunk]:
+            started.set()
+            await asyncio.sleep(60)
+            yield ChatChunk(content="never")
+
+    executor, _, _ = build(Stalls("p"))
+    chunks = executor.stream(REQUEST, candidates("p"), deadline())
+
+    async def first() -> ChatChunk:
+        return await anext(chunks)
+
+    waiting = asyncio.create_task(first())
+    await started.wait()
+
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+
+    [generator] = generators
+    assert inspect.getasyncgenstate(generator) == inspect.AGEN_CLOSED  # type: ignore[arg-type]
+
+
+async def test_streaming_retries_the_same_candidate_too() -> None:
+    primary = Scripted("primary", server_error(), None)
+    executor, context, sleeps = build(primary)
+
+    received = await collect(executor.stream(REQUEST, candidates("primary"), deadline()))
+
+    assert received == ["primary"]
+    assert len(sleeps.slept) == 1
+    assert [r.outcome for r in context.attempt_log] == ["server", "ok"]
