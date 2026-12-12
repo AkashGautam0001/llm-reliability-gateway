@@ -14,6 +14,7 @@ from gateway.api.dependencies import get_clock, get_providers
 from gateway.core.context import current_request_context
 from gateway.core.deadline import Deadline
 from gateway.domain import ChatChunk, ChatRequest, ChatResult
+from gateway.providers import CallTimeouts
 from gateway.settings import DeadlineSettings, Settings
 from tests.fakes import FakeClock, FakeProvider
 
@@ -33,13 +34,17 @@ class DeadlineSpy(FakeProvider):
         context = current_request_context()
         self.seen.append(None if context is None else context.deadline)
 
-    async def complete(self, request: ChatRequest, *, model: str) -> ChatResult:
+    async def complete(
+        self, request: ChatRequest, *, model: str, timeouts: CallTimeouts | None = None
+    ) -> ChatResult:
         self._record()
-        return await super().complete(request, model=model)
+        return await super().complete(request, model=model, timeouts=timeouts)
 
-    async def stream(self, request: ChatRequest, *, model: str) -> AsyncIterator[ChatChunk]:
+    async def stream(
+        self, request: ChatRequest, *, model: str, timeouts: CallTimeouts | None = None
+    ) -> AsyncIterator[ChatChunk]:
         self._record()
-        async for chunk in super().stream(request, model=model):
+        async for chunk in super().stream(request, model=model, timeouts=timeouts):
             yield chunk
 
 

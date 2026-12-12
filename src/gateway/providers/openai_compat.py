@@ -37,6 +37,8 @@ from gateway.domain import (
     ToolCallDelta,
     Usage,
 )
+from gateway.providers.base import CallTimeouts
+from gateway.providers.http import call_timeout
 from gateway.providers.sse import iter_sse_events
 from gateway.schemas.chat import ChatCompletion, ChatCompletionChunk
 
@@ -387,13 +389,15 @@ class OpenAICompatibleProvider:
     def name(self) -> str:
         return self._name
 
-    async def complete(self, request: ChatRequest, *, model: str) -> ChatResult:
+    async def complete(
+        self, request: ChatRequest, *, model: str, timeouts: CallTimeouts | None = None
+    ) -> ChatResult:
         try:
             response = await self._client.post(
                 self._url,
                 json=chat_body(request, model=model),
                 headers=self._headers,
-                timeout=self._timeout,
+                timeout=call_timeout(self._timeout, timeouts),
             )
         except httpx2.RequestError as exc:
             raise error_from_exception(exc, provider=self._name) from exc
@@ -401,7 +405,9 @@ class OpenAICompatibleProvider:
             raise error_from_response(response, provider=self._name)
         return parse_completion(response.content, provider=self._name)
 
-    async def stream(self, request: ChatRequest, *, model: str) -> AsyncIterator[ChatChunk]:
+    async def stream(
+        self, request: ChatRequest, *, model: str, timeouts: CallTimeouts | None = None
+    ) -> AsyncIterator[ChatChunk]:
         """Stream the completion, one ``ChatChunk`` at a time, as the upstream sends them.
 
         ``client.stream()`` returns as soon as the headers arrive and reads the body only
@@ -419,7 +425,7 @@ class OpenAICompatibleProvider:
                 self._url,
                 json=chat_body(request, model=model, stream=True),
                 headers=self._headers,
-                timeout=self._timeout,
+                timeout=call_timeout(self._timeout, timeouts),
             ) as response:
                 if not response.is_success:
                     await response.aread()  # the error body, for the message

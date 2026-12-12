@@ -33,6 +33,7 @@ from gateway.domain import (
     ToolCallDelta,
     Usage,
 )
+from gateway.providers import CallTimeouts
 from gateway.providers.anthropic import AnthropicProvider
 from gateway.providers.base import Provider
 from gateway.providers.mock import MockProvider
@@ -185,10 +186,14 @@ class Scripted:
     def __init__(self, *chunks: ChatChunk) -> None:
         self.chunks = chunks
 
-    async def complete(self, request: ChatRequest, *, model: str) -> Any:  # pragma: no cover
+    async def complete(
+        self, request: ChatRequest, *, model: str, timeouts: CallTimeouts | None = None
+    ) -> Any:  # pragma: no cover
         raise NotImplementedError
 
-    async def stream(self, request: ChatRequest, *, model: str) -> AsyncIterator[ChatChunk]:
+    async def stream(
+        self, request: ChatRequest, *, model: str, timeouts: CallTimeouts | None = None
+    ) -> AsyncIterator[ChatChunk]:
         for chunk in self.chunks:
             yield chunk
 

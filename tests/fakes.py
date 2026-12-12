@@ -11,6 +11,7 @@ from gateway.domain import (
     ProviderError,
     Usage,
 )
+from gateway.providers import CallTimeouts
 
 DEFAULT_CHUNKS: tuple[ChatChunk | ProviderError, ...] = (
     ChatChunk(content="Hello"),
@@ -48,21 +49,28 @@ class FakeProvider:
         self.delay_s = delay_s
         self._name = name
         self.calls: list[tuple[ChatRequest, str]] = []
+        self.timeouts: list[CallTimeouts | None] = []  # per call, as the gateway passed them
 
     @property
     def name(self) -> str:
         return self._name
 
-    async def complete(self, request: ChatRequest, *, model: str) -> ChatResult:
+    async def complete(
+        self, request: ChatRequest, *, model: str, timeouts: CallTimeouts | None = None
+    ) -> ChatResult:
         self.calls.append((request, model))
+        self.timeouts.append(timeouts)
         if self.delay_s:
             await asyncio.sleep(self.delay_s)
         if self.error is not None:
             raise self.error
         return self.result
 
-    async def stream(self, request: ChatRequest, *, model: str) -> AsyncIterator[ChatChunk]:
+    async def stream(
+        self, request: ChatRequest, *, model: str, timeouts: CallTimeouts | None = None
+    ) -> AsyncIterator[ChatChunk]:
         self.calls.append((request, model))
+        self.timeouts.append(timeouts)
         try:
             for item in self.chunks:
                 if self.delay_s:

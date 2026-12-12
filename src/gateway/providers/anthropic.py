@@ -47,7 +47,8 @@ from gateway.domain import (
     ToolSpec,
     Usage,
 )
-from gateway.providers.base import MissingAPIKeyError
+from gateway.providers.base import CallTimeouts, MissingAPIKeyError
+from gateway.providers.http import call_timeout
 from gateway.providers.openai_compat import error_from_exception, error_from_response
 from gateway.providers.sse import SSEEvent, iter_sse_events
 from gateway.settings import AnthropicSettings
@@ -434,14 +435,19 @@ class AnthropicProvider:
     def name(self) -> str:
         return self._name
 
-    async def complete(self, request: ChatRequest, *, model: str) -> ChatResult:
+    async def complete(
+        self, request: ChatRequest, *, model: str, timeouts: CallTimeouts | None = None
+    ) -> ChatResult:
         try:
             body = messages_body(request, model=model, default_max_tokens=self._default_max_tokens)
         except UntranslatableRequestError as exc:
             raise ProviderError(ErrorCategory.BAD_REQUEST, str(exc), provider=self._name) from None
         try:
             response = await self._client.post(
-                self._url, json=body, headers=self._headers, timeout=self._timeout
+                self._url,
+                json=body,
+                headers=self._headers,
+                timeout=call_timeout(self._timeout, timeouts),
             )
         except httpx2.RequestError as exc:
             raise error_from_exception(exc, provider=self._name) from exc
@@ -450,7 +456,9 @@ class AnthropicProvider:
             raise error_from_response(response, provider=self._name, request_id_header="request-id")
         return parse_message(response.content, provider=self._name)
 
-    async def stream(self, request: ChatRequest, *, model: str) -> AsyncIterator[ChatChunk]:
+    async def stream(
+        self, request: ChatRequest, *, model: str, timeouts: CallTimeouts | None = None
+    ) -> AsyncIterator[ChatChunk]:
         """Stream the message as ``ChatChunk``s; see ``stream_chunks`` for the mapping.
         Cleanup and backpressure work as in ``OpenAICompatibleProvider.stream``."""
         try:
@@ -460,7 +468,11 @@ class AnthropicProvider:
         body["stream"] = True
         try:
             async with self._client.stream(
-                "POST", self._url, json=body, headers=self._headers, timeout=self._timeout
+                "POST",
+                self._url,
+                json=body,
+                headers=self._headers,
+                timeout=call_timeout(self._timeout, timeouts),
             ) as response:
                 if not response.is_success:
                     await response.aread()

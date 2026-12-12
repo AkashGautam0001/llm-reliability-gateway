@@ -18,6 +18,7 @@ from gateway.api.streaming import (
 )
 from gateway.core.ids import new_completion_id
 from gateway.domain import UsageMeter
+from gateway.resilience.timeouts import complete_within, stream_within
 from gateway.schemas.chat import ChatCompletion
 
 router = APIRouter(tags=["chat"])
@@ -52,8 +53,9 @@ async def create_chat_completion(
     and cancels the stream (see ``sse_body``).
 
     ``deadline`` (from ``X-Request-Deadline``) is fixed here, before any upstream call,
-    and also stored on ``context``. Timeouts (T37) and the attempt executor (T40) take
-    their time from it, so no attempt or fallback outlives the request.
+    and also stored on ``context``. The candidate's timeouts (connect, first token, idle
+    gap, total; see ``gateway.resilience.timeouts``) are each clamped to it, so a hung
+    provider ends in a 504 (or, mid-stream, an error event) instead of hanging the client.
     """
     request = to_domain(body)
     # Only the first candidate for now: retrying and falling back through the rest of the
@@ -64,11 +66,19 @@ async def create_chat_completion(
     context.record_attempt(candidate.provider, candidate.model)
     completion_id, created = new_completion_id(), int(time.time())
     if not body.stream:
-        result = await provider.complete(request, model=candidate.model)
+        result = await complete_within(
+            provider,
+            request,
+            model=candidate.model,
+            timeouts=candidate.timeouts,
+            deadline=deadline,
+        )
         context.record_usage(result.usage, estimated=False)
         return to_chat_completion(result, id=completion_id, created=created)
 
-    chunks = provider.stream(request, model=candidate.model)
+    chunks = stream_within(
+        provider, request, model=candidate.model, timeouts=candidate.timeouts, deadline=deadline
+    )
     # Before answering: a failure here is still an ordinary error response.
     try:
         first = await first_chunk(chunks, http_request.receive)

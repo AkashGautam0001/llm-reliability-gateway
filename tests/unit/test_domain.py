@@ -22,7 +22,7 @@ from gateway.domain import (
     TextPart,
     Usage,
 )
-from gateway.providers import Provider
+from gateway.providers import CallTimeouts, Provider
 
 
 def test_usage_total() -> None:
@@ -105,7 +105,9 @@ class EchoProvider:
     def name(self) -> str:
         return "echo"
 
-    async def complete(self, request: ChatRequest, *, model: str) -> ChatResult:
+    async def complete(
+        self, request: ChatRequest, *, model: str, timeouts: CallTimeouts | None = None
+    ) -> ChatResult:
         text = request.messages[-1].text
         return ChatResult(
             model=model,
@@ -114,7 +116,9 @@ class EchoProvider:
             usage=Usage(len(text), len(text)),
         )
 
-    async def stream(self, request: ChatRequest, *, model: str) -> AsyncIterator[ChatChunk]:
+    async def stream(
+        self, request: ChatRequest, *, model: str, timeouts: CallTimeouts | None = None
+    ) -> AsyncIterator[ChatChunk]:
         for word in request.messages[-1].text.split():
             yield ChatChunk(content=word)
         yield ChatChunk(finish_reason=FinishReason.STOP, usage=Usage(1, 2))

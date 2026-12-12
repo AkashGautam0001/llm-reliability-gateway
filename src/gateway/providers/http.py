@@ -2,6 +2,7 @@
 
 import httpx2
 
+from gateway.providers.base import CallTimeouts
 from gateway.settings import HttpClientSettings
 
 
@@ -25,3 +26,14 @@ def create_http_client(settings: HttpClientSettings) -> httpx2.AsyncClient:
         # An upstream redirect is unexpected; following it could send our API key elsewhere.
         follow_redirects=False,
     )
+
+
+def call_timeout(default: httpx2.Timeout, timeouts: CallTimeouts | None) -> httpx2.Timeout:
+    """The httpx timeout for one call: ``default`` (the adapter's), or ``timeouts``.
+
+    The pool wait counts as connecting: either way no request has been sent yet, so
+    giving up fast and trying another candidate is safe. Writing gets the read limit.
+    """
+    if timeouts is None:
+        return default
+    return httpx2.Timeout(timeouts.read_s, connect=timeouts.connect_s, pool=timeouts.connect_s)
