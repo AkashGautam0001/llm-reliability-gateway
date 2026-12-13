@@ -17,11 +17,13 @@ import pytest
 from fastapi import FastAPI
 from pydantic import AnyHttpUrl
 
-from gateway.api.dependencies import get_providers, get_router
+from gateway.api.dependencies import get_breakers, get_providers, get_router
 from gateway.providers.mock import MockProvider
+from gateway.resilience.breaker import BreakerRegistry, BreakerState
 from gateway.routing import Router
-from gateway.routing.config import parse_routing_config
+from gateway.routing.config import BreakerConfig, parse_routing_config
 from gateway.settings import MockProviderSettings
+from tests.fakes import FakeClock
 
 URL = "/v1/chat/completions"
 CHAT: dict[str, Any] = {"model": "fast", "messages": [{"role": "user", "content": "Tell me"}]}
@@ -223,3 +225,117 @@ async def test_a_stream_cut_after_the_first_token_is_never_spliced(
     assert [(s["provider"], s["action"], s["reason"]) for s in access["attempt_log"]] == [
         ("primary", "fail", "after_first_token")
     ]
+
+
+# --- circuit breakers ----------------------------------------------------------------------------
+
+# Opens after 4 failures out of the last 4 calls: two requests to a dead primary (each
+# tries it twice: the first attempt and one retry).
+SMALL_BREAKER = BreakerConfig(window=4, min_calls=4, cooldown_s=30, half_open_probes=1)
+
+
+@pytest.fixture
+def breaker_clock() -> FakeClock:
+    return FakeClock()
+
+
+@pytest.fixture
+def breakers(app: FastAPI, breaker_clock: FakeClock) -> BreakerRegistry:
+    registry = BreakerRegistry(SMALL_BREAKER, clock=breaker_clock)
+    app.dependency_overrides[get_breakers] = lambda: registry
+    return registry  # two_providers clears the override
+
+
+async def trip_primary(client: httpx2.AsyncClient, primary: httpx2.Client) -> None:
+    down(primary, 500)
+    for _ in range(2):
+        response = await client.post(URL, json=CHAT)
+        assert response.headers["x-attempts"] == "3"  # primary, its retry, the backup
+
+
+async def test_after_the_primary_fails_requests_go_straight_to_the_fallback(
+    client: httpx2.AsyncClient,
+    primary: httpx2.Client,
+    backup: httpx2.Client,
+    breakers: BreakerRegistry,
+) -> None:
+    await trip_primary(client, primary)
+    assert breakers.states()[("primary", "mock-small")] is BreakerState.OPEN
+    primary.delete("/_mock/stats")
+
+    async with client.stream("POST", URL, json=STREAM) as response:
+        assert response.status_code == 200
+        assert response.headers["x-attempts"] == "1"
+        assert response.headers["x-fallback-used"] == "true"
+        assert response.headers["x-gateway-provider"] == "backup"
+        await response.aread()
+
+    assert primary.get("/_mock/stats").json()["started"] == 0  # not even tried
+    assert backup.get("/_mock/stats").json()["completed"] == 1
+
+
+async def test_the_skip_is_in_the_attempt_log(
+    client: httpx2.AsyncClient,
+    primary: httpx2.Client,
+    backup: httpx2.Client,
+    breakers: BreakerRegistry,
+    log_buffer: io.StringIO,
+) -> None:
+    await trip_primary(client, primary)
+    log_buffer.seek(0)
+    log_buffer.truncate()
+
+    response = await client.post(URL, json=CHAT)
+
+    assert response.status_code == 200
+    trail = [
+        (step["provider"], step["outcome"], step.get("reason"), step["breaker"])
+        for step in access_line(log_buffer)["attempt_log"]
+    ]
+    assert trail == [
+        ("primary", "skipped", "breaker_open", "open"),
+        ("backup", "ok", None, "closed"),
+    ]
+
+
+async def test_when_every_breaker_is_open_the_gateway_answers_503_at_once(
+    client: httpx2.AsyncClient,
+    primary: httpx2.Client,
+    backup: httpx2.Client,
+    breakers: BreakerRegistry,
+    breaker_clock: FakeClock,
+) -> None:
+    down(primary, 500)
+    down(backup, 500)
+    # Each request: primary, its retry, then the backup (which fails with nothing left).
+    for _ in range(4):
+        await client.post(URL, json=CHAT)
+    assert set(breakers.states().values()) == {BreakerState.OPEN}
+    breaker_clock.advance(10)
+
+    response = await client.post(URL, json=CHAT)
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "all_providers_unavailable"
+    assert "x-attempts" not in response.headers  # nothing was called upstream
+    # The primary opened first, so its cooldown ends first: within 20 s of the 30.
+    assert response.headers["retry-after"] == "20"
+
+
+async def test_a_recovered_primary_gets_traffic_back_after_the_cooldown(
+    client: httpx2.AsyncClient,
+    primary: httpx2.Client,
+    backup: httpx2.Client,
+    breakers: BreakerRegistry,
+    breaker_clock: FakeClock,
+) -> None:
+    await trip_primary(client, primary)
+    primary.delete("/_mock/faults")  # healthy again, but the breaker doesn't know yet
+    assert (await client.post(URL, json=CHAT)).headers["x-gateway-provider"] == "backup"
+
+    breaker_clock.advance(30)
+    response = await client.post(URL, json=CHAT)
+
+    assert response.headers["x-gateway-provider"] == "primary"  # the probe
+    assert response.headers["x-fallback-used"] == "false"
+    assert breakers.states()[("primary", "mock-small")] is BreakerState.CLOSED

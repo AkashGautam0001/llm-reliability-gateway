@@ -36,11 +36,15 @@ needing its own ``min_calls`` failures before it opens.
 from collections import deque
 from collections.abc import Callable
 from enum import StrEnum
+from functools import partial
 from typing import assert_never
 
 from gateway.core.clock import SYSTEM_CLOCK, Clock
+from gateway.core.logging import get_logger
 from gateway.domain import ErrorCategory, ProviderError
 from gateway.routing.config import BreakerConfig
+
+log = get_logger("gateway.breaker")
 
 
 class BreakerState(StrEnum):
@@ -125,6 +129,12 @@ class CircuitBreaker:
     def counted_calls(self) -> int:
         """Outcomes in the current window (closed state only; 0 otherwise)."""
         return len(self._window)
+
+    def cooldown_left_s(self) -> float:
+        """Seconds until an open breaker lets probes through; 0 when it isn't open."""
+        if self.state is not BreakerState.OPEN:
+            return 0.0
+        return self._config.cooldown_s - (self._clock.monotonic() - self._opened_at)
 
     def failure_rate(self) -> float:
         """Failures in the current window, as a fraction; 0 when it's empty."""
@@ -217,3 +227,45 @@ class CircuitBreaker:
             self._opened_at = self._clock.monotonic()
         if self._on_change is not None:
             self._on_change(old, new)
+
+
+BreakerKey = tuple[str, str]  # (provider, model)
+
+
+class BreakerRegistry:
+    """One breaker per (provider, model), made on first use, shared by every request.
+
+    Keyed by the pair, not the provider: one model of a provider can be down (overloaded,
+    withdrawn) while its others answer, and a provider-wide breaker would cut them all.
+    The key is a tuple because tuples of strings are hashable and compare by value:
+    ``("mock", "mock-small")`` built in two places finds the same breaker.
+
+    Created once at startup and kept in ``app.state``: a breaker is only useful if it
+    outlives the request that tripped it.
+    """
+
+    def __init__(self, config: BreakerConfig, *, clock: Clock = SYSTEM_CLOCK) -> None:
+        self._config = config
+        self._clock = clock
+        self._breakers: dict[BreakerKey, CircuitBreaker] = {}
+
+    def get(self, provider: str, model: str) -> CircuitBreaker:
+        key = (provider, model)
+        breaker = self._breakers.get(key)
+        if breaker is None:
+            breaker = CircuitBreaker(
+                self._config, clock=self._clock, on_change=partial(_log_change, key)
+            )
+            self._breakers[key] = breaker
+        return breaker
+
+    def states(self) -> dict[BreakerKey, BreakerState]:
+        """Every breaker made so far and its state."""
+        return {key: breaker.state for key, breaker in self._breakers.items()}
+
+
+def _log_change(key: BreakerKey, old: BreakerState, new: BreakerState) -> None:
+    provider, model = key
+    # Opening is the one to notice: traffic is now leaving this candidate.
+    emit = log.warning if new is BreakerState.OPEN else log.info
+    emit("breaker_state_changed", provider=provider, model=model, old=old.value, new=new.value)

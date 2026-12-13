@@ -9,6 +9,7 @@ from gateway.core.clock import Clock
 from gateway.core.context import RequestContext, current_request_context
 from gateway.core.deadline import DEADLINE_HEADER, Deadline, parse_deadline_header
 from gateway.providers import Provider
+from gateway.resilience.breaker import BreakerRegistry
 from gateway.resilience.executor import Executor
 from gateway.routing import Router
 from gateway.settings import Settings
@@ -87,14 +88,29 @@ async def request_deadline(
 DeadlineDep = Annotated[Deadline, Depends(request_deadline)]
 
 
+async def get_breakers(request: Request) -> BreakerRegistry:
+    """The app's circuit breakers, shared by all requests. Tests override it to use a
+    small window or a fake clock."""
+    breakers: BreakerRegistry = request.app.state.breakers
+    return breakers
+
+
+BreakersDep = Annotated[BreakerRegistry, Depends(get_breakers)]
+
+
 async def get_executor(
-    providers: ProvidersDep, routes: RouterDep, clock: ClockDep, context: RequestContextDep
+    providers: ProvidersDep,
+    routes: RouterDep,
+    clock: ClockDep,
+    context: RequestContextDep,
+    breakers: BreakersDep,
 ) -> Executor:
-    """A fresh executor for this request, with the routing config's retry settings.
+    """A fresh executor for this request, with the routing config's retry settings and
+    the app's breakers.
 
     Tests override it to inject a seeded or instant backoff.
     """
-    return Executor(providers, routes.config.retry, clock=clock, context=context)
+    return Executor(providers, routes.config.retry, clock=clock, context=context, breakers=breakers)
 
 
 ExecutorDep = Annotated[Executor, Depends(get_executor)]

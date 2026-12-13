@@ -8,7 +8,7 @@ import pytest
 from fastapi import FastAPI
 
 from gateway.api.middleware import RequestContextMiddleware
-from gateway.core.context import get_request_id
+from gateway.core.context import AttemptRecord, RequestContext, get_request_id
 from gateway.core.logging import REDACTED, get_logger
 from gateway.main import create_app
 from gateway.settings import Settings
@@ -147,3 +147,29 @@ async def test_non_http_scopes_pass_straight_through() -> None:
     await middleware({"type": "lifespan"}, None, None)  # type: ignore[arg-type]
 
     assert seen == ["lifespan"]
+
+
+def test_an_attempt_log_entry_holds_only_what_is_known() -> None:
+    bare = AttemptRecord(provider="p", model="m", outcome="ok", duration_ms=1.5)
+    assert bare.log_entry() == {"provider": "p", "model": "m", "outcome": "ok", "duration_ms": 1.5}
+
+    full = AttemptRecord("p", "m", "server", 2.0, "retry", "server_error", "attempts", "closed")
+    assert full.log_entry() == {
+        "provider": "p",
+        "model": "m",
+        "outcome": "server",
+        "duration_ms": 2.0,
+        "action": "retry",
+        "reason": "server_error",
+        "limit": "attempts",
+        "breaker": "closed",
+    }
+
+
+def test_a_skipped_first_choice_makes_the_next_attempt_a_fallback() -> None:
+    context = RequestContext(request_id="r")
+    context.record_skip("primary", "m")
+    context.record_skip("other", "m")  # only the first choice counts
+    context.record_attempt("backup", "m")
+
+    assert (context.attempts, context.fallback_used) == (1, True)

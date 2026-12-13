@@ -332,3 +332,18 @@ def test_a_success_that_completes_min_calls_can_open_it() -> None:
     assert breaker.state is CLOSED
     succeed(breaker, 1)  # the 5th call: 1 of 5 failed = 20% > 10%
     assert breaker.state is OPEN
+
+
+def test_cooldown_left_counts_down_while_open() -> None:
+    breaker, clock, _ = opened()
+    assert breaker.cooldown_left_s() == 20
+    clock.advance(15)
+    assert breaker.cooldown_left_s() == 5
+    clock.advance(5)
+    assert breaker.cooldown_left_s() == 0  # half-open now
+    assert breaker.state is HALF_OPEN
+
+
+def test_cooldown_left_is_zero_when_closed() -> None:
+    breaker, _, _ = make()
+    assert breaker.cooldown_left_s() == 0

@@ -26,12 +26,14 @@ class AttemptRecord:
 
     provider: str
     model: str
-    outcome: str  # "ok", or the failure's ErrorCategory value ("server", "timeout"...)
+    # "ok", "skipped" (breaker open: no call made), or the failure's ErrorCategory value.
+    outcome: str
     duration_ms: float
     action: str | None = None  # after a failure: "retry", "fallback" or "fail"
     reason: str | None = None  # the failure's classification, e.g. "server_error"
     # Set when a limit overrode that classification: "attempts", "deadline", "candidates".
     limit: str | None = None
+    breaker: str | None = None  # the candidate's breaker state when the attempt began
 
     def log_entry(self) -> dict[str, str | float]:
         entry: dict[str, str | float] = {
@@ -46,6 +48,8 @@ class AttemptRecord:
             entry["reason"] = self.reason
         if self.limit is not None:
             entry["limit"] = self.limit
+        if self.breaker is not None:
+            entry["breaker"] = self.breaker
         return entry
 
 
@@ -92,13 +96,22 @@ class RequestContext:
         A fallback is any attempt at a different candidate than the first: another
         provider, or another model of the same provider. A retry of the same one isn't.
         """
-        if self.attempts == 0:
+        if self._first_candidate is None:
             self._first_candidate = (provider, model)
         elif (provider, model) != self._first_candidate:
             self.fallback_used = True
         self.attempts += 1
         self.provider = provider
         self.model = model
+
+    def record_skip(self, provider: str, model: str) -> None:
+        """A candidate passed over without a call (its circuit breaker is open).
+
+        Not an attempt, but it was still the first choice when it comes first: whatever
+        serves instead is a fallback.
+        """
+        if self._first_candidate is None:
+            self._first_candidate = (provider, model)
 
     def record_usage(self, usage: Usage, *, estimated: bool) -> None:
         self.usage = usage

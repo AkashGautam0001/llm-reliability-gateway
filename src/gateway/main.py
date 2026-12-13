@@ -17,6 +17,7 @@ from gateway.providers.anthropic import AnthropicProvider
 from gateway.providers.http import create_http_client
 from gateway.providers.mock import MockProvider
 from gateway.providers.openai import OpenAIProvider
+from gateway.resilience.breaker import BreakerRegistry
 from gateway.routing import Router, load_routing_config
 from gateway.settings import Settings, get_settings
 
@@ -46,6 +47,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         # rather than surfacing as errors on the first requests.
         config = load_routing_config(settings.routing_config, known_providers=providers.keys())
         app.state.router = Router(config)
+        # Breakers must outlive requests to be any use: one registry for the app's life.
+        app.state.breakers = BreakerRegistry(config.breaker, clock=app.state.clock)
         yield
 
 

@@ -11,6 +11,7 @@ import pytest
 
 from gateway.core.context import RequestContext
 from gateway.core.deadline import Deadline
+from gateway.core.errors import AllProvidersUnavailableError
 from gateway.domain import (
     ChatChunk,
     ChatRequest,
@@ -24,8 +25,9 @@ from gateway.domain.chat import Message, Role, TextPart
 from gateway.providers import CallTimeouts
 from gateway.resilience import executor as executor_module
 from gateway.resilience.backoff import Backoff
+from gateway.resilience.breaker import BreakerRegistry, BreakerState
 from gateway.resilience.executor import Executor
-from gateway.routing.config import Candidate, RetryConfig
+from gateway.routing.config import BreakerConfig, Candidate, RetryConfig
 from tests.fakes import FakeClock, FakeProvider
 
 REQUEST = ChatRequest(model="fast", messages=(Message(role=Role.USER, content=(TextPart("hi"),)),))
@@ -89,12 +91,19 @@ def build(
     base_s: float = 0.1,
     cap_s: float = 1.0,
     rng: random.Random | None = None,
+    breakers: BreakerRegistry | None = None,
 ) -> tuple[Executor, RequestContext, Sleeps]:
     sleeps = Sleeps()
     context = RequestContext(request_id="r1")
     retry = RetryConfig(max_attempts=max_attempts, base_s=base_s, cap_s=cap_s)
     backoff = Backoff(base_s=base_s, cap_s=cap_s, rng=rng or random.Random(0), sleep=sleeps)
-    executor = Executor({p.name: p for p in providers}, retry, backoff=backoff, context=context)
+    executor = Executor(
+        {p.name: p for p in providers},
+        retry,
+        backoff=backoff,
+        context=context,
+        breakers=breakers,
+    )
     return executor, context, sleeps
 
 
@@ -374,6 +383,9 @@ class RecordingLog:
     def warning(self, event: str, **fields: Any) -> None:
         self.events.append(("warning", event, fields))
 
+    def info(self, event: str, **fields: Any) -> None:
+        self.events.append(("info", event, fields))
+
 
 async def test_a_stream_cut_is_logged_with_how_far_it_got(
     monkeypatch: pytest.MonkeyPatch,
@@ -469,3 +481,229 @@ async def test_streaming_retries_the_same_candidate_too() -> None:
     assert received == ["primary"]
     assert len(sleeps.slept) == 1
     assert [r.outcome for r in context.attempt_log] == ["server", "ok"]
+
+
+# --- circuit breakers ----------------------------------------------------------------------------
+
+# Opens on the first failure (1 of 1 is over 50%), so a test trips it with one call.
+TRIGGER_HAPPY = BreakerConfig(window=1, min_calls=1, cooldown_s=10, half_open_probes=1)
+
+
+def registry(config: BreakerConfig = TRIGGER_HAPPY) -> tuple[BreakerRegistry, FakeClock]:
+    clock = FakeClock()
+    return BreakerRegistry(config, clock=clock), clock
+
+
+def open_breaker(breakers: BreakerRegistry, provider: str) -> None:
+    breaker = breakers.get(provider, f"{provider}-model")
+    permit = breaker.try_acquire()
+    assert permit is not None
+    breaker.record_failure(permit)
+    assert breaker.state is BreakerState.OPEN
+
+
+def half_open_breaker(breakers: BreakerRegistry, clock: FakeClock, provider: str) -> None:
+    open_breaker(breakers, provider)
+    clock.advance(10)
+
+
+def breaker_state(breakers: BreakerRegistry, provider: str) -> BreakerState:
+    return breakers.get(provider, f"{provider}-model").state
+
+
+async def test_an_open_breaker_is_skipped_without_using_an_attempt() -> None:
+    breakers, _ = registry()
+    open_breaker(breakers, "primary")
+    primary = Scripted("primary")
+    executor, context, _ = build(primary, Scripted("backup"), breakers=breakers)
+
+    result = await executor.complete(REQUEST, candidates("primary", "backup"), deadline())
+
+    assert result.content == "backup"
+    assert primary.calls == []
+    assert context.attempts == 1
+    assert context.fallback_used is True  # the first choice wasn't the one that served
+    assert trail(context) == [
+        ("primary", "skipped", "fallback", "breaker_open", None),
+        ("backup", "ok", None, None, None),
+    ]
+    assert [r.breaker for r in context.attempt_log] == ["open", "closed"]
+
+
+async def test_failures_are_reported_until_the_breaker_opens() -> None:
+    breakers, _ = registry(BreakerConfig(window=2, min_calls=2, cooldown_s=10))
+    primary = Scripted("primary", server_error())
+    executor, _, _ = build(primary, Scripted("backup"), breakers=breakers)
+
+    # First request: the primary fails, is retried, fails again: two failures, open.
+    await executor.complete(REQUEST, candidates("primary", "backup"), deadline())
+    assert len(primary.calls) == 2
+    assert breaker_state(breakers, "primary") is BreakerState.OPEN
+
+    # Later requests go straight to the backup.
+    executor, context, _ = build(primary, Scripted("backup"), breakers=breakers)
+    result = await executor.complete(REQUEST, candidates("primary", "backup"), deadline())
+    assert result.content == "backup"
+    assert len(primary.calls) == 2
+    assert context.attempts == 1
+
+
+async def test_successes_are_reported_too() -> None:
+    breakers, clock = registry()
+    half_open_breaker(breakers, clock, "primary")
+    executor, _, _ = build(Scripted("primary"), breakers=breakers)
+
+    await executor.complete(REQUEST, candidates("primary"), deadline())
+
+    assert breaker_state(breakers, "primary") is BreakerState.CLOSED  # the probe passed
+
+
+async def test_a_retry_is_skipped_if_the_failure_opened_the_breaker() -> None:
+    breakers, _ = registry()
+    primary = Scripted("primary", server_error())
+    executor, context, sleeps = build(primary, Scripted("backup"), breakers=breakers)
+
+    result = await executor.complete(REQUEST, candidates("primary", "backup"), deadline())
+
+    assert result.content == "backup"
+    assert len(primary.calls) == 1
+    assert len(sleeps.slept) == 1  # the backoff ran before the breaker was asked again
+    assert trail(context) == [
+        ("primary", "server", "retry", "server_error", None),
+        ("primary", "skipped", "fallback", "breaker_open", None),
+        ("backup", "ok", None, None, None),
+    ]
+
+
+async def test_skips_after_a_failure_end_with_that_failure() -> None:
+    breakers, _ = registry()
+    error = server_error()
+    executor, context, _ = build(Scripted("primary", error), breakers=breakers)
+
+    with pytest.raises(ProviderError) as raised:
+        await executor.complete(REQUEST, candidates("primary"), deadline())
+
+    assert raised.value is error  # a 502 says more than "unavailable"
+    assert [r.outcome for r in context.attempt_log] == ["server", "skipped"]
+    assert context.attempt_log[-1].action == "fail"
+
+
+async def test_all_open_fails_at_once_with_the_soonest_cooldown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorded = RecordingLog()
+    monkeypatch.setattr(executor_module, "log", recorded)
+    breakers, clock = registry()
+    open_breaker(breakers, "backup")
+    clock.advance(4)
+    open_breaker(breakers, "primary")
+    primary, backup = Scripted("primary"), Scripted("backup")
+    executor, context, _ = build(primary, backup, breakers=breakers)
+
+    with pytest.raises(AllProvidersUnavailableError) as raised:
+        await executor.complete(REQUEST, candidates("primary", "backup"), deadline())
+
+    assert raised.value.retry_after_s == 6  # the backup's cooldown ends first
+    assert primary.calls == backup.calls == []
+    assert context.attempts == 0
+    assert [e[1] for e in recorded.events] == ["attempt_skipped", "attempt_skipped"]
+    assert recorded.events[1] == (
+        "info",
+        "attempt_skipped",
+        {"provider": "backup", "model": "backup-model", "breaker": "open", "action": "fail"},
+    )
+
+
+async def test_busy_half_open_breakers_give_no_retry_after() -> None:
+    breakers, clock = registry()
+    half_open_breaker(breakers, clock, "primary")
+    assert breakers.get("primary", "primary-model").try_acquire() is not None  # the probe
+    executor, context, _ = build(Scripted("primary"), breakers=breakers)
+
+    with pytest.raises(AllProvidersUnavailableError) as raised:
+        await executor.complete(REQUEST, candidates("primary"), deadline())
+
+    assert raised.value.retry_after_s is None  # nothing to wait for: a probe is out
+    assert trail(context) == [("primary", "skipped", "fail", "breaker_half_open", None)]
+
+
+async def test_failed_attempts_log_the_breaker_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    recorded = RecordingLog()
+    monkeypatch.setattr(executor_module, "log", recorded)
+    breakers, _ = registry()
+    executor, _, _ = build(Scripted("primary", server_error()), Scripted("b"), breakers=breakers)
+
+    await executor.complete(REQUEST, candidates("primary", "b"), deadline())
+
+    [failed] = [fields for _, event, fields in recorded.events if event == "attempt_failed"]
+    assert failed["breaker"] == "closed"
+
+
+async def test_skipping_works_without_a_request_context() -> None:
+    breakers, _ = registry()
+    open_breaker(breakers, "p")
+    executor = Executor({"p": Scripted("p")}, RetryConfig(), breakers=breakers)
+
+    with pytest.raises(AllProvidersUnavailableError):
+        await executor.complete(REQUEST, candidates("p"), deadline())
+
+
+async def test_a_stream_reports_success_when_it_completes() -> None:
+    breakers, clock = registry()
+    half_open_breaker(breakers, clock, "p")
+    executor, _, _ = build(Scripted("p"), breakers=breakers)
+    chunks = executor.stream(REQUEST, candidates("p"), deadline())
+
+    await anext(chunks)
+    assert breaker_state(breakers, "p") is BreakerState.HALF_OPEN  # not decided yet
+    await collect(chunks)
+    assert breaker_state(breakers, "p") is BreakerState.CLOSED
+
+
+async def test_a_stream_cut_counts_as_a_failure() -> None:
+    breakers, _ = registry()
+    executor, _, _ = build(CutsAfterFirst("p"), breakers=breakers)
+
+    with pytest.raises(ProviderError):
+        await collect(executor.stream(REQUEST, candidates("p"), deadline()))
+
+    assert breaker_state(breakers, "p") is BreakerState.OPEN
+
+
+async def test_a_stream_the_client_leaves_says_nothing_about_the_provider() -> None:
+    breakers, clock = registry()
+    half_open_breaker(breakers, clock, "p")
+    executor, _, _ = build(Scripted("p"), breakers=breakers)
+    chunks = executor.stream(REQUEST, candidates("p"), deadline())
+
+    await anext(chunks)
+    await chunks.aclose()  # type: ignore[attr-defined]
+
+    # Still half-open, and the probe slot is free again.
+    assert breaker_state(breakers, "p") is BreakerState.HALF_OPEN
+    assert breakers.get("p", "p-model").try_acquire() is not None
+
+
+async def test_cancelling_an_attempt_frees_its_probe_slot() -> None:
+    breakers, clock = registry()
+    half_open_breaker(breakers, clock, "p")
+    started = asyncio.Event()
+
+    class Hangs(Scripted):
+        async def complete(
+            self, request: ChatRequest, *, model: str, timeouts: CallTimeouts | None = None
+        ) -> ChatResult:
+            started.set()
+            await asyncio.sleep(60)
+            raise AssertionError("not reached")  # pragma: no cover
+
+    executor, _, _ = build(Hangs("p"), breakers=breakers)
+    waiting = asyncio.create_task(executor.complete(REQUEST, candidates("p"), deadline()))
+    await started.wait()
+
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+
+    assert breaker_state(breakers, "p") is BreakerState.HALF_OPEN
+    assert breakers.get("p", "p-model").try_acquire() is not None

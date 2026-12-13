@@ -18,6 +18,13 @@ Limits on top of the classification:
 When the candidates or attempts run out, the last error is raised as it is: its status
 (502, 504, 503 upstream rate-limited) says more than a generic "nothing worked".
 
+Circuit breakers (optional, one per provider+model from a ``BreakerRegistry``): before
+each attempt the candidate's breaker is asked for a permit. A refused candidate is
+*skipped*: no call, no attempt used, a "skipped" entry in the attempt log, and on to the
+next candidate. Every call's outcome is reported back, so the breakers learn from real
+traffic. If every candidate is skipped, the request fails at once with 503
+``all_providers_unavailable``, with a Retry-After of the soonest cooldown end.
+
 Streaming: fallback is only possible **before the first chunk**. Until then a stream is
 just an attempt that may fail; once a chunk has been handed on, the client has part of
 an answer, and a failure is reported in the stream instead (see ``sse_body``).
@@ -32,10 +39,12 @@ from dataclasses import dataclass, replace
 from gateway.core.clock import SYSTEM_CLOCK, Clock
 from gateway.core.context import AttemptRecord, RequestContext
 from gateway.core.deadline import Deadline
+from gateway.core.errors import AllProvidersUnavailableError
 from gateway.core.logging import get_logger
 from gateway.domain import ChatChunk, ChatRequest, ChatResult, ProviderError
 from gateway.providers import Provider
 from gateway.resilience.backoff import Backoff
+from gateway.resilience.breaker import BreakerRegistry, BreakerState, CircuitBreaker, Permit
 from gateway.resilience.retry import RetryAction, RetryDecision, classify
 from gateway.resilience.timeouts import complete_within, stream_within
 from gateway.routing.config import Candidate, RetryConfig
@@ -44,6 +53,8 @@ log = get_logger("gateway.executor")
 
 # An opened stream: who serves it, its first chunk (None if it ended at once), the rest.
 _OpenStream = tuple[Candidate, ChatChunk | None, AsyncGenerator[ChatChunk, None]]
+# A call's permit and the breaker it reports to; None when breakers are off.
+_Lease = tuple[CircuitBreaker, Permit] | None
 
 
 class Executor:
@@ -57,8 +68,10 @@ class Executor:
         backoff: Backoff | None = None,
         clock: Clock = SYSTEM_CLOCK,
         context: RequestContext | None = None,
+        breakers: BreakerRegistry | None = None,
     ) -> None:
         self._providers = providers
+        self._breakers = breakers
         self._retry = retry
         self._backoff = backoff or Backoff(base_s=retry.base_s, cap_s=retry.cap_s)
         self._clock = clock
@@ -80,7 +93,9 @@ class Executor:
                 deadline=deadline,
             )
 
-        return await self._run(candidates, deadline, attempt)
+        result, lease = await self._run(candidates, deadline, attempt)
+        _settle(lease)
+        return result
 
     async def stream(
         self, request: ChatRequest, candidates: Sequence[Candidate], deadline: Deadline
@@ -90,6 +105,10 @@ class Executor:
         One generator for the whole loop, so a caller waiting for the first chunk waits
         across every retry, backoff and fallback, and can cancel all of it at once (a
         client that leaves).
+
+        The breaker hears how the whole stream went, not just its start: a provider that
+        keeps cutting streams halfway is failing. A client that leaves early says nothing
+        about the provider, so that outcome is ignored (and a probe slot freed).
 
         After the first chunk the stream is *committed*: the client has part of one
         provider's answer, and another provider's answer can't be spliced onto it. A
@@ -115,21 +134,25 @@ class Executor:
                 await chunks.aclose()
                 raise
 
-        served_by, first, chunks = await self._run(candidates, deadline, attempt)
+        (served_by, first, chunks), lease = await self._run(candidates, deadline, attempt)
         received = 0  # chunks handed on; > 0 means committed
+        finished = False
+        cut: ProviderError | None = None
         try:
-            if first is None:
-                return
-            received += 1
-            yield first
-            async for chunk in chunks:
+            if first is not None:
                 received += 1
-                yield chunk
+                yield first
+                async for chunk in chunks:
+                    received += 1
+                    yield chunk
+            finished = True
         except ProviderError as error:
+            cut = error
             self._stream_cut(served_by, error, received=received, deadline=deadline)
             raise
         finally:
             await chunks.aclose()
+            _settle(lease, cut, ignored=not finished and cut is None)
 
     def _stream_cut(
         self, candidate: Candidate, error: ProviderError, *, received: int, deadline: Deadline
@@ -168,15 +191,32 @@ class Executor:
         candidates: Sequence[Candidate],
         deadline: Deadline,
         attempt: Callable[[Candidate], Awaitable[T]],
-    ) -> T:
+    ) -> tuple[T, _Lease]:
+        """The first successful attempt's result, and its lease for the caller to settle:
+        a result can still turn out bad (a stream cut later)."""
         if not candidates:
             msg = "the executor needs at least one candidate"
             raise ValueError(msg)
         attempts_left = self._retry.max_attempts
+        last_error: ProviderError | None = None
+        skipped: list[CircuitBreaker] = []
         for index, candidate in enumerate(candidates):
             untried = len(candidates) - index - 1  # fallbacks after this candidate
+            breaker = self._breaker_for(candidate)
             retries = 0
             while True:
+                # Asked before every attempt, retries too: our own failures may have just
+                # opened it.
+                lease: _Lease = None
+                state: BreakerState | None = None
+                if breaker is not None:
+                    state = breaker.state
+                    permit = breaker.try_acquire()
+                    if permit is None:
+                        self._skip(candidate, state, untried=untried)
+                        skipped.append(breaker)
+                        break
+                    lease = (breaker, permit)
                 # No "is there time?" check here: classify() already fails a request with
                 # no time left, and an attempt started at the deadline fails at once.
                 attempts_left -= 1
@@ -185,6 +225,8 @@ class Executor:
                 try:
                     result = await attempt(candidate)
                 except ProviderError as error:
+                    _settle(lease, error)
+                    last_error = error
                     decision = classify(
                         error,
                         time_left_s=deadline.remaining(),
@@ -197,7 +239,7 @@ class Executor:
                         untried=untried,
                         deadline=deadline,
                     )
-                    self._end(candidate, start, error=error, decision=decision, step=step)
+                    self._end(candidate, start, state, error=error, decision=decision, step=step)
                     if step.action is RetryAction.RETRY:
                         await self._backoff.sleep(step.backoff_s)
                         retries += 1
@@ -205,11 +247,50 @@ class Executor:
                     if step.action is RetryAction.FALLBACK:
                         break
                     raise
-                self._end(candidate, start)
+                except BaseException:
+                    # Cancelled (the client left): no verdict, but free the permit, or a
+                    # half-open breaker would wait forever for this probe.
+                    _settle(lease, ignored=True)
+                    raise
+                self._end(candidate, start, state)
                 self.served_by = candidate
-                return result
-        # Unreachable: the last candidate's failure is always a FAIL step, which raises.
-        raise AssertionError("unreachable")  # pragma: no cover
+                return result, lease
+        # Only skips get here: a failure on the last candidate tried is a FAIL step, which
+        # raises. After a real failure, that error says more than "unavailable".
+        if last_error is not None:
+            raise last_error
+        waits = [wait for breaker in skipped if (wait := breaker.cooldown_left_s()) > 0]
+        raise AllProvidersUnavailableError(retry_after_s=min(waits) if waits else None)
+
+    def _breaker_for(self, candidate: Candidate) -> CircuitBreaker | None:
+        if self._breakers is None:
+            return None
+        return self._breakers.get(candidate.provider, candidate.model)
+
+    def _skip(self, candidate: Candidate, state: BreakerState, *, untried: int) -> None:
+        action = RetryAction.FALLBACK if untried else RetryAction.FAIL
+        reason = f"breaker_{state.value}"
+        log.info(
+            "attempt_skipped",
+            provider=candidate.provider,
+            model=candidate.model,
+            breaker=state.value,
+            action=action.value,
+        )
+        if self._context is None:
+            return
+        self._context.record_skip(candidate.provider, candidate.model)
+        self._context.attempt_log.append(
+            AttemptRecord(
+                provider=candidate.provider,
+                model=candidate.model,
+                outcome="skipped",
+                duration_ms=0.0,
+                action=action.value,
+                reason=reason,
+                breaker=state.value,
+            )
+        )
 
     def _next_step(
         self,
@@ -248,6 +329,7 @@ class Executor:
         self,
         candidate: Candidate,
         start: float,
+        state: BreakerState | None,
         *,
         error: ProviderError | None = None,
         decision: RetryDecision | None = None,
@@ -268,6 +350,7 @@ class Executor:
                 limit=step.limit,
                 backoff_ms=round(step.backoff_s * 1000, 2),
                 duration_ms=duration_ms,
+                breaker=None if state is None else state.value,
             )
         if self._context is None:
             return
@@ -280,8 +363,20 @@ class Executor:
                 action=None if step is None else step.action.value,
                 reason=None if decision is None else decision.reason,
                 limit=None if step is None else step.limit,
+                breaker=None if state is None else state.value,
             )
         )
+
+
+def _settle(lease: _Lease, error: ProviderError | None = None, *, ignored: bool = False) -> None:
+    """Report a call's outcome to its breaker (if any): success, the error, or nothing."""
+    if lease is None:
+        return
+    breaker, permit = lease
+    if ignored:
+        breaker.record_ignored(permit)
+    else:
+        breaker.record(permit, error)
 
 
 @dataclass(frozen=True, slots=True)
