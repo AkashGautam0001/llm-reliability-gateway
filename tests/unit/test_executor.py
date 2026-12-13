@@ -27,6 +27,7 @@ from gateway.resilience import executor as executor_module
 from gateway.resilience.backoff import Backoff
 from gateway.resilience.breaker import BreakerRegistry, BreakerState
 from gateway.resilience.executor import Executor
+from gateway.resilience.retry_budget import RetryBudgets
 from gateway.routing.config import BreakerConfig, Candidate, RetryConfig
 from tests.fakes import FakeClock, FakeProvider
 
@@ -92,6 +93,7 @@ def build(
     cap_s: float = 1.0,
     rng: random.Random | None = None,
     breakers: BreakerRegistry | None = None,
+    budgets: RetryBudgets | None = None,
 ) -> tuple[Executor, RequestContext, Sleeps]:
     sleeps = Sleeps()
     context = RequestContext(request_id="r1")
@@ -103,6 +105,7 @@ def build(
         backoff=backoff,
         context=context,
         breakers=breakers,
+        budgets=budgets,
     )
     return executor, context, sleeps
 
@@ -707,3 +710,121 @@ async def test_cancelling_an_attempt_frees_its_probe_slot() -> None:
 
     assert breaker_state(breakers, "p") is BreakerState.HALF_OPEN
     assert breakers.get("p", "p-model").try_acquire() is not None
+
+
+# --- retry budget --------------------------------------------------------------------------------
+
+
+def budgets(*, ratio: float = 0.1, floor: int = 0, window_s: float = 10.0) -> RetryBudgets:
+    config = RetryConfig(budget_ratio=ratio, budget_floor=floor, budget_window_s=window_s)
+    return RetryBudgets(config, clock=FakeClock())
+
+
+async def test_a_spent_budget_turns_a_retry_into_a_fallback() -> None:
+    primary = Scripted("primary", server_error(), None)
+    executor, context, sleeps = build(primary, Scripted("backup"), budgets=budgets(floor=0))
+
+    result = await executor.complete(REQUEST, candidates("primary", "backup"), deadline())
+
+    assert result.content == "backup"
+    assert len(primary.calls) == 1
+    assert sleeps.slept == []
+    assert trail(context)[0] == ("primary", "server", "fallback", "server_error", "budget")
+
+
+async def test_a_spent_budget_on_the_last_candidate_fails() -> None:
+    error = server_error()
+    executor, context, _ = build(Scripted("primary", error), budgets=budgets(floor=0))
+
+    with pytest.raises(ProviderError) as info:
+        await executor.complete(REQUEST, candidates("primary"), deadline())
+
+    assert info.value is error
+    assert trail(context) == [("primary", "server", "fail", "server_error", "budget")]
+
+
+async def test_the_floor_pays_for_retries_when_traffic_is_quiet() -> None:
+    primary = Scripted("primary", server_error(), None)
+    executor, context, _ = build(primary, budgets=budgets(floor=1))
+
+    result = await executor.complete(REQUEST, candidates("primary"), deadline())
+
+    assert result.content == "primary"
+    assert [r.outcome for r in context.attempt_log] == ["server", "ok"]
+
+
+async def test_first_attempts_earn_retries() -> None:
+    shared = budgets(ratio=0.5, floor=0)
+    healthy = Scripted("primary")
+    for _ in range(2):  # two first attempts: 2 x 0.5 = one retry earned
+        executor, _, _ = build(healthy, budgets=shared)
+        await executor.complete(REQUEST, candidates("primary"), deadline())
+
+    flaky = Scripted("primary", server_error(), None)
+    executor, context, _ = build(flaky, budgets=shared)
+    await executor.complete(REQUEST, candidates("primary"), deadline())
+
+    # The third request's first attempt earned another 0.5, so 0.5 is left after the retry.
+    assert [r.outcome for r in context.attempt_log] == ["server", "ok"]
+    assert shared.get("primary").balance() == pytest.approx(0.5)
+
+
+async def test_a_fallback_spends_nothing_and_earns_for_its_own_provider() -> None:
+    shared = budgets(ratio=0.5, floor=0)
+    auth = ProviderError(ErrorCategory.AUTH, "bad key", provider="primary", status=401)
+    executor, _, _ = build(Scripted("primary", auth), Scripted("backup"), budgets=shared)
+
+    await executor.complete(REQUEST, candidates("primary", "backup"), deadline())
+
+    assert shared.get("primary").balance() == pytest.approx(0.5)
+    assert shared.get("backup").balance() == pytest.approx(0.5)
+
+
+async def test_budgets_are_per_provider() -> None:
+    shared = budgets(ratio=0, floor=1)
+    for provider in ("a", "b"):  # each provider's one floor retry, used once
+        executor, context, _ = build(Scripted(provider, server_error(), None), budgets=shared)
+        await executor.complete(REQUEST, candidates(provider), deadline())
+        assert [r.outcome for r in context.attempt_log] == ["server", "ok"]
+
+
+async def test_streams_spend_the_budget_too() -> None:
+    executor, context, _ = build(
+        Scripted("primary", server_error(), None), Scripted("backup"), budgets=budgets(floor=0)
+    )
+
+    assert await collect(executor.stream(REQUEST, candidates("primary", "backup"), deadline())) == [
+        "backup"
+    ]
+    assert trail(context)[0] == ("primary", "server", "fallback", "server_error", "budget")
+
+
+async def test_a_retry_lost_to_the_deadline_spends_no_budget() -> None:
+    shared = budgets(floor=1)
+    executor, context, _ = build(
+        Scripted("primary", server_error()), base_s=5, cap_s=5, rng=MaxJitter(), budgets=shared
+    )
+
+    with pytest.raises(ProviderError):
+        await executor.complete(
+            REQUEST, candidates("primary"), Deadline.after(3, clock=FakeClock())
+        )
+
+    assert context.attempt_log[0].limit == "deadline"
+    assert shared.get("primary").balance() == pytest.approx(1.1)
+
+
+async def test_retries_add_at_most_the_budget_during_an_outage() -> None:
+    """1,000 requests against a provider that always fails: the upstream calls stay
+    within (1 + ratio) x requests + floor, though each request may make 3."""
+    requests, ratio, floor = 1_000, 0.1, 10
+    shared = budgets(ratio=ratio, floor=floor)
+    down = Scripted("primary", server_error())
+
+    for _ in range(requests):
+        executor, _, _ = build(down, max_attempts=3, budgets=shared)
+        with pytest.raises(ProviderError):
+            await executor.complete(REQUEST, candidates("primary"), deadline())
+
+    assert len(down.calls) <= (1 + ratio) * requests + floor
+    assert len(down.calls) == requests + 110  # every token was used: retries still happen

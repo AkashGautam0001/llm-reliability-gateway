@@ -31,7 +31,8 @@ class AttemptRecord:
     duration_ms: float
     action: str | None = None  # after a failure: "retry", "fallback" or "fail"
     reason: str | None = None  # the failure's classification, e.g. "server_error"
-    # Set when a limit overrode that classification: "attempts", "deadline", "candidates".
+    # Set when a limit overrode that classification: "attempts", "deadline", "budget",
+    # "candidates".
     limit: str | None = None
     breaker: str | None = None  # the candidate's breaker state when the attempt began
 

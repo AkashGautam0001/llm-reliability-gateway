@@ -32,7 +32,9 @@ retry:
   max_attempts: 3               # per request, across all candidates
   base_s: 0.2                   # backoff: random(0, min(cap_s, base_s * 2^attempt))
   cap_s: 3.0
-  budget_ratio: 0.1             # retries may add at most 10% on top of first attempts
+  budget_ratio: 0.1             # retries may add at most 10% on top of first attempts...
+  budget_floor: 10              # ...plus 10 always allowed, so a quiet gateway can retry...
+  budget_window_s: 10.0         # ...counted per provider over the last 10 seconds
 
 breaker:
   window: 20                    # judge the last 20 calls to a candidate

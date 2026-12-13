@@ -11,6 +11,7 @@ from gateway.core.deadline import DEADLINE_HEADER, Deadline, parse_deadline_head
 from gateway.providers import Provider
 from gateway.resilience.breaker import BreakerRegistry
 from gateway.resilience.executor import Executor
+from gateway.resilience.retry_budget import RetryBudgets
 from gateway.routing import Router
 from gateway.settings import Settings
 
@@ -98,19 +99,37 @@ async def get_breakers(request: Request) -> BreakerRegistry:
 BreakersDep = Annotated[BreakerRegistry, Depends(get_breakers)]
 
 
+async def get_retry_budgets(request: Request) -> RetryBudgets:
+    """The app's retry budgets, shared by all requests. Tests override it to use a small
+    budget or a fake clock."""
+    budgets: RetryBudgets = request.app.state.retry_budgets
+    return budgets
+
+
+RetryBudgetsDep = Annotated[RetryBudgets, Depends(get_retry_budgets)]
+
+
 async def get_executor(
     providers: ProvidersDep,
     routes: RouterDep,
     clock: ClockDep,
     context: RequestContextDep,
     breakers: BreakersDep,
+    budgets: RetryBudgetsDep,
 ) -> Executor:
     """A fresh executor for this request, with the routing config's retry settings and
-    the app's breakers.
+    the app's breakers and retry budgets.
 
     Tests override it to inject a seeded or instant backoff.
     """
-    return Executor(providers, routes.config.retry, clock=clock, context=context, breakers=breakers)
+    return Executor(
+        providers,
+        routes.config.retry,
+        clock=clock,
+        context=context,
+        breakers=breakers,
+        budgets=budgets,
+    )
 
 
 ExecutorDep = Annotated[Executor, Depends(get_executor)]

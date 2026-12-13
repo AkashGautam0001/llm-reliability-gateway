@@ -139,8 +139,11 @@ class RetryConfig(_Config):
     max_attempts: int = Field(default=3, ge=1, le=10)  # per request, across all candidates
     base_s: float = Field(default=0.2, gt=0)
     cap_s: float = Field(default=3.0, gt=0)
-    # Retries may add at most this fraction on top of first attempts (a retry budget).
+    # The retry budget, per provider: retries may add at most budget_ratio on top of
+    # first attempts, plus budget_floor retries always allowed, over budget_window_s.
     budget_ratio: float = Field(default=0.1, ge=0, le=1)
+    budget_floor: int = Field(default=10, ge=0)
+    budget_window_s: float = Field(default=10.0, gt=0)
 
     @model_validator(mode="after")
     def _cap_at_least_base(self) -> Self:

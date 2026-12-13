@@ -194,6 +194,14 @@ RULES: dict[str, tuple[Edit, str]] = {
         set_in("retry", {"budget_ratio": 1.5}),
         "retry.budget_ratio: Input should be less than or equal to 1",
     ),
+    "retry-budget-negative-floor": (
+        set_in("retry", {"budget_floor": -1}),
+        "retry.budget_floor: Input should be greater than or equal to 0",
+    ),
+    "retry-budget-zero-window": (
+        set_in("retry", {"budget_window_s": 0}),
+        "retry.budget_window_s: Input should be greater than 0",
+    ),
     "breaker-min-calls-over-window": (
         set_in("breaker", {"window": 5, "min_calls": 10}),
         "breaker: min_calls (10) is larger than window (5)",

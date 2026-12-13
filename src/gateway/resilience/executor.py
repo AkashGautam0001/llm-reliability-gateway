@@ -13,6 +13,8 @@ Limits on top of the classification:
 * a retry never takes an attempt that an untried fallback still needs. With 3 attempts
   and 2 candidates the primary gets one retry, not two, so the fallback still runs;
 * a retry whose backoff wouldn't fit the deadline becomes a fallback;
+* a retry the provider's retry budget can't pay for becomes a fallback (optional, from
+  ``RetryBudgets``: every first attempt at a provider deposits, every retry spends);
 * no time left means no further attempt (``classify`` fails it).
 
 When the candidates or attempts run out, the last error is raised as it is: its status
@@ -46,6 +48,7 @@ from gateway.providers import Provider
 from gateway.resilience.backoff import Backoff
 from gateway.resilience.breaker import BreakerRegistry, BreakerState, CircuitBreaker, Permit
 from gateway.resilience.retry import RetryAction, RetryDecision, classify
+from gateway.resilience.retry_budget import RetryBudget, RetryBudgets
 from gateway.resilience.timeouts import complete_within, stream_within
 from gateway.routing.config import Candidate, RetryConfig
 
@@ -69,9 +72,11 @@ class Executor:
         clock: Clock = SYSTEM_CLOCK,
         context: RequestContext | None = None,
         breakers: BreakerRegistry | None = None,
+        budgets: RetryBudgets | None = None,
     ) -> None:
         self._providers = providers
         self._breakers = breakers
+        self._budgets = budgets
         self._retry = retry
         self._backoff = backoff or Backoff(base_s=retry.base_s, cap_s=retry.cap_s)
         self._clock = clock
@@ -203,6 +208,7 @@ class Executor:
         for index, candidate in enumerate(candidates):
             untried = len(candidates) - index - 1  # fallbacks after this candidate
             breaker = self._breaker_for(candidate)
+            budget = None if self._budgets is None else self._budgets.get(candidate.provider)
             retries = 0
             while True:
                 # Asked before every attempt, retries too: our own failures may have just
@@ -220,6 +226,8 @@ class Executor:
                 # No "is there time?" check here: classify() already fails a request with
                 # no time left, and an attempt started at the deadline fails at once.
                 attempts_left -= 1
+                if budget is not None and retries == 0:
+                    budget.deposit()  # a first attempt earns retries; a retry doesn't
                 self._begin(candidate)
                 start = self._clock.monotonic()
                 try:
@@ -238,6 +246,7 @@ class Executor:
                         attempts_left=attempts_left,
                         untried=untried,
                         deadline=deadline,
+                        budget=budget,
                     )
                     self._end(candidate, start, state, error=error, decision=decision, step=step)
                     if step.action is RetryAction.RETRY:
@@ -300,6 +309,7 @@ class Executor:
         attempts_left: int,
         untried: int,
         deadline: Deadline,
+        budget: RetryBudget | None = None,
     ) -> "_Step":
         """What actually happens next: the classification, within the limits."""
         if decision.action is RetryAction.FAIL:
@@ -312,9 +322,13 @@ class Executor:
                 limit = "attempts"
             else:
                 backoff_s = self._backoff.delay(retries, retry_after_s=decision.retry_after_s)
-                if deadline.fits(backoff_s):
+                if not deadline.fits(backoff_s):
+                    limit = "deadline"  # the wait would leave no time for the retry
+                # Asked last, so a token is spent only on a retry that will happen.
+                elif budget is None or budget.try_spend():
                     return _Step(RetryAction.RETRY, backoff_s=backoff_s)
-                limit = "deadline"  # the wait would leave no time for the retry
+                else:
+                    limit = "budget"  # too many retries to this provider lately
         if untried == 0:
             return _Step(RetryAction.FAIL, limit=limit or "candidates")
         if attempts_left == 0:
@@ -385,6 +399,7 @@ class _Step:
 
     action: RetryAction
     # Set when a limit overrode the classification: "attempts", "deadline" (a retry's
-    # wait wouldn't fit) or "candidates" (a fallback with none left).
+    # wait wouldn't fit), "budget" (the provider's retry budget is spent) or "candidates"
+    # (a fallback with none left).
     limit: str | None = None
     backoff_s: float = 0.0  # RETRY only: how long to wait first
