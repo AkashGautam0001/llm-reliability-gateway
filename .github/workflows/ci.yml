@@ -60,6 +60,11 @@ jobs:
       - name: Pytest with coverage gate
         run: uv run pytest
 
+      # Also part of the run above; on its own here so its time limit is enforced.
+      - name: Resilience suite (under 60 s)
+        timeout-minutes: 1
+        run: uv run pytest tests/integration --no-cov --durations=5
+
   docker:
     name: Docker image and compose
     runs-on: ubuntu-latest
