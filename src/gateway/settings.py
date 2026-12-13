@@ -33,6 +33,19 @@ class LimitsSettings(BaseModel):
     max_output_tokens: int = Field(default=16_384, ge=1)
 
 
+class OverloadSettings(BaseModel):
+    """Load shedding: how many requests the gateway works on at once, and what waits.
+
+    Past ``max_in_flight``, up to ``max_queue`` requests wait at most ``max_wait_s`` for
+    a slot; the rest get an immediate 503 ``overloaded`` with ``Retry-After``.
+    """
+
+    max_in_flight: int = Field(default=512, ge=1)
+    max_queue: int = Field(default=64, ge=0)
+    max_wait_s: float = Field(default=0.1, ge=0)
+    retry_after_s: float = Field(default=1.0, ge=0)
+
+
 class DeadlineSettings(BaseModel):
     """How long one request may take in total, across every attempt and fallback."""
 
@@ -110,6 +123,7 @@ class Settings(BaseSettings):
     server: ServerSettings = ServerSettings()
     log: LogSettings = LogSettings()
     limits: LimitsSettings = LimitsSettings()
+    overload: OverloadSettings = OverloadSettings()
     deadline: DeadlineSettings = DeadlineSettings()
     http: HttpClientSettings = HttpClientSettings()
     # Relative paths are resolved from the working directory (/app in the container).

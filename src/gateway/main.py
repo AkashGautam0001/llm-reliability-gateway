@@ -10,6 +10,7 @@ from gateway.api import chat, health, models
 from gateway.api.errors import register_exception_handlers
 from gateway.api.limits import BodySizeLimitMiddleware
 from gateway.api.middleware import RequestContextMiddleware
+from gateway.api.overload import LoadSheddingMiddleware
 from gateway.core.clock import SYSTEM_CLOCK
 from gateway.core.logging import configure_logging
 from gateway.providers import Provider
@@ -17,6 +18,7 @@ from gateway.providers.anthropic import AnthropicProvider
 from gateway.providers.http import create_http_client
 from gateway.providers.mock import MockProvider
 from gateway.providers.openai import OpenAIProvider
+from gateway.resilience.admission import AdmissionLimiter
 from gateway.resilience.breaker import BreakerRegistry
 from gateway.resilience.bulkhead import Bulkheads
 from gateway.resilience.retry_budget import RetryBudgets
@@ -81,9 +83,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(health.router)
     app.include_router(chat.router)
     app.include_router(models.router)
-    # The last middleware added runs first. The body limit sits inside the request
-    # context, so its 413 still carries a request id and gets an access-log line.
+    # One limiter for the app's life, in app.state so tests can watch it.
+    overload = settings.overload
+    app.state.admission = AdmissionLimiter(
+        overload.max_in_flight, max_queue=overload.max_queue, max_wait_s=overload.max_wait_s
+    )
+    # The last middleware added runs first: request context, then load shedding, then
+    # the body limit, then the app. Both refusals sit inside the request context, so a
+    # 503 or 413 still carries a request id and gets an access-log line. Shedding comes
+    # before the body limit: a refused request shouldn't cost even a header check.
     app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.limits.max_body_bytes)
+    app.add_middleware(
+        LoadSheddingMiddleware, limiter=app.state.admission, retry_after_s=overload.retry_after_s
+    )
     app.add_middleware(RequestContextMiddleware)
     return app
 
