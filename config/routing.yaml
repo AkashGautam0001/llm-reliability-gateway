@@ -42,3 +42,8 @@ breaker:
   failure_rate: 0.5             # open above 50% failures
   cooldown_s: 20
   half_open_probes: 2
+
+bulkhead:
+  max_concurrent: 64            # calls in flight per provider; keep below the HTTP pool (200)
+  max_wait_s: 0.05              # wait this long for a free slot, then try the next candidate
+  providers: {}                 # per-provider sizes, e.g. {openai: 100}

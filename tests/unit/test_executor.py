@@ -26,9 +26,10 @@ from gateway.providers import CallTimeouts
 from gateway.resilience import executor as executor_module
 from gateway.resilience.backoff import Backoff
 from gateway.resilience.breaker import BreakerRegistry, BreakerState
+from gateway.resilience.bulkhead import Bulkheads
 from gateway.resilience.executor import Executor
 from gateway.resilience.retry_budget import RetryBudgets
-from gateway.routing.config import BreakerConfig, Candidate, RetryConfig
+from gateway.routing.config import BreakerConfig, BulkheadConfig, Candidate, RetryConfig
 from tests.fakes import FakeClock, FakeProvider
 
 REQUEST = ChatRequest(model="fast", messages=(Message(role=Role.USER, content=(TextPart("hi"),)),))
@@ -94,6 +95,7 @@ def build(
     rng: random.Random | None = None,
     breakers: BreakerRegistry | None = None,
     budgets: RetryBudgets | None = None,
+    bulkheads: Bulkheads | None = None,
 ) -> tuple[Executor, RequestContext, Sleeps]:
     sleeps = Sleeps()
     context = RequestContext(request_id="r1")
@@ -106,6 +108,7 @@ def build(
         context=context,
         breakers=breakers,
         budgets=budgets,
+        bulkheads=bulkheads,
     )
     return executor, context, sleeps
 
@@ -613,7 +616,13 @@ async def test_all_open_fails_at_once_with_the_soonest_cooldown(
     assert recorded.events[1] == (
         "info",
         "attempt_skipped",
-        {"provider": "backup", "model": "backup-model", "breaker": "open", "action": "fail"},
+        {
+            "provider": "backup",
+            "model": "backup-model",
+            "reason": "breaker_open",
+            "breaker": "open",
+            "action": "fail",
+        },
     )
 
 
@@ -828,3 +837,206 @@ async def test_retries_add_at_most_the_budget_during_an_outage() -> None:
 
     assert len(down.calls) <= (1 + ratio) * requests + floor
     assert len(down.calls) == requests + 110  # every token was used: retries still happen
+
+
+# --- bulkheads -----------------------------------------------------------------------------------
+
+
+def bulkheads(size: int = 1, max_wait_s: float = 0) -> Bulkheads:
+    return Bulkheads(BulkheadConfig(max_concurrent=size, max_wait_s=max_wait_s))
+
+
+async def fill(shared: Bulkheads, provider: str) -> None:
+    bulkhead = shared.get(provider)
+    while await bulkhead.try_acquire(max_wait_s=0):
+        pass
+
+
+async def test_a_full_bulkhead_is_skipped_without_using_an_attempt() -> None:
+    shared = bulkheads()
+    await fill(shared, "primary")
+    primary = Scripted("primary")
+    executor, context, _ = build(primary, Scripted("backup"), bulkheads=shared)
+
+    result = await executor.complete(REQUEST, candidates("primary", "backup"), deadline())
+
+    assert result.content == "backup"
+    assert primary.calls == []
+    assert (context.attempts, context.fallback_used) == (1, True)
+    assert trail(context) == [
+        ("primary", "skipped", "fallback", "bulkhead_full", None),
+        ("backup", "ok", None, None, None),
+    ]
+    assert context.attempt_log[0].breaker is None  # no breakers in this executor
+
+
+async def test_a_slot_is_held_for_the_call_and_given_back() -> None:
+    shared = bulkheads(size=1)
+    seen: list[int] = []
+
+    class Watches(Scripted):
+        async def complete(
+            self, request: ChatRequest, *, model: str, timeouts: CallTimeouts | None = None
+        ) -> ChatResult:
+            seen.append(shared.get("p").in_use)
+            return await super().complete(request, model=model, timeouts=timeouts)
+
+    executor, _, _ = build(Watches("p"), bulkheads=shared)
+    await executor.complete(REQUEST, candidates("p"), deadline())
+
+    assert seen == [1]
+    assert shared.in_use() == {"p": 0}
+
+
+async def test_the_slot_is_given_back_before_the_backoff() -> None:
+    shared = bulkheads(size=1)
+    during_backoff: list[int] = []
+
+    async def sleep(seconds: float) -> None:
+        during_backoff.append(shared.get("p").in_use)
+
+    executor = Executor(
+        {"p": Scripted("p", server_error(), None)},
+        RetryConfig(),
+        backoff=Backoff(base_s=0.1, cap_s=1, rng=random.Random(0), sleep=sleep),
+        bulkheads=shared,
+    )
+    await executor.complete(REQUEST, candidates("p"), deadline())
+
+    # A provider failing slowly shouldn't hold its slots through our own waiting.
+    assert during_backoff == [0]
+    assert shared.in_use() == {"p": 0}
+
+
+async def test_a_stream_holds_its_slot_until_it_ends() -> None:
+    shared = bulkheads(size=1)
+    executor, _, _ = build(Scripted("p"), bulkheads=shared)
+    chunks = executor.stream(REQUEST, candidates("p"), deadline())
+
+    await anext(chunks)
+    assert shared.in_use() == {"p": 1}
+    assert await collect(chunks) == []
+    assert shared.in_use() == {"p": 0}
+
+
+async def test_a_stream_the_client_leaves_gives_its_slot_back() -> None:
+    shared = bulkheads(size=1)
+    executor, _, _ = build(Scripted("p"), bulkheads=shared)
+    chunks = executor.stream(REQUEST, candidates("p"), deadline())
+
+    await anext(chunks)
+    await chunks.aclose()  # type: ignore[attr-defined]
+
+    assert shared.in_use() == {"p": 0}
+
+
+async def test_a_cancelled_call_gives_its_slot_back() -> None:
+    shared = bulkheads(size=1)
+    started = asyncio.Event()
+
+    class Hangs(Scripted):
+        async def complete(
+            self, request: ChatRequest, *, model: str, timeouts: CallTimeouts | None = None
+        ) -> ChatResult:
+            started.set()
+            await asyncio.sleep(60)
+            raise AssertionError("not reached")  # pragma: no cover
+
+    executor, _, _ = build(Hangs("p"), bulkheads=shared)
+    waiting = asyncio.create_task(executor.complete(REQUEST, candidates("p"), deadline()))
+    await started.wait()
+    assert shared.in_use() == {"p": 1}
+
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    assert shared.in_use() == {"p": 0}
+
+
+async def test_a_full_bulkhead_gives_the_breaker_probe_back() -> None:
+    breakers, clock = registry()
+    half_open_breaker(breakers, clock, "primary")
+    shared = bulkheads()
+    await fill(shared, "primary")
+    executor, context, _ = build(
+        Scripted("primary"), Scripted("backup"), breakers=breakers, bulkheads=shared
+    )
+
+    await executor.complete(REQUEST, candidates("primary", "backup"), deadline())
+
+    assert context.attempt_log[0].breaker == "half_open"
+    assert context.attempt_log[0].reason == "bulkhead_full"
+    # No call was made, so the probe is free for the next request to use.
+    assert breakers.get("primary", "primary-model").try_acquire() is not None
+
+
+async def test_cancelled_while_waiting_for_a_slot_gives_the_probe_back() -> None:
+    breakers, clock = registry()
+    half_open_breaker(breakers, clock, "p")
+    shared = bulkheads(max_wait_s=60)
+    await fill(shared, "p")
+    executor, _, _ = build(Scripted("p"), breakers=breakers, bulkheads=shared)
+
+    waiting = asyncio.create_task(executor.complete(REQUEST, candidates("p"), deadline()))
+    await asyncio.sleep(0.01)  # now queued for a slot, holding the probe
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+
+    assert breakers.get("p", "p-model").try_acquire() is not None
+    assert shared.in_use() == {"p": 1}  # only the filler's
+
+
+async def test_all_full_fails_at_once_without_retry_after() -> None:
+    breakers, _ = registry()
+    open_breaker(breakers, "primary")  # a 10 s cooldown...
+    shared = bulkheads()
+    await fill(shared, "backup")  # ...but the backup may free up any moment
+    executor, context, _ = build(
+        Scripted("primary"), Scripted("backup"), breakers=breakers, bulkheads=shared
+    )
+
+    with pytest.raises(AllProvidersUnavailableError) as raised:
+        await executor.complete(REQUEST, candidates("primary", "backup"), deadline())
+
+    assert raised.value.retry_after_s is None
+    assert context.attempts == 0
+    assert [r.reason for r in context.attempt_log] == ["breaker_open", "bulkhead_full"]
+
+
+async def test_a_retry_with_the_bulkhead_full_moves_on() -> None:
+    shared = bulkheads(size=1)
+
+    async def sleep(seconds: float) -> None:
+        await fill(shared, "primary")  # other requests take the slot during our backoff
+
+    primary = Scripted("primary", server_error())
+    executor = Executor(
+        {"primary": primary, "backup": Scripted("backup")},
+        RetryConfig(max_attempts=3),
+        backoff=Backoff(base_s=0.1, cap_s=1, rng=random.Random(0), sleep=sleep),
+        context=(context := RequestContext(request_id="r1")),
+        bulkheads=shared,
+    )
+
+    result = await executor.complete(REQUEST, candidates("primary", "backup"), deadline())
+
+    assert result.content == "backup"
+    assert len(primary.calls) == 1
+    assert trail(context) == [
+        ("primary", "server", "retry", "server_error", None),
+        ("primary", "skipped", "fallback", "bulkhead_full", None),
+        ("backup", "ok", None, None, None),
+    ]
+
+
+async def test_a_lease_settles_only_once() -> None:
+    shared = bulkheads(size=2)
+    await fill(shared, "p")
+    lease = executor_module._Lease()
+    lease.bulkhead = shared.get("p")
+
+    lease.settle()
+    lease.settle(ignored=True)  # a second settle gives back nothing more
+
+    assert shared.in_use() == {"p": 1}

@@ -18,6 +18,7 @@ from gateway.providers.http import create_http_client
 from gateway.providers.mock import MockProvider
 from gateway.providers.openai import OpenAIProvider
 from gateway.resilience.breaker import BreakerRegistry
+from gateway.resilience.bulkhead import Bulkheads
 from gateway.resilience.retry_budget import RetryBudgets
 from gateway.routing import Router, load_routing_config
 from gateway.settings import Settings, get_settings
@@ -52,6 +53,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         app.state.breakers = BreakerRegistry(config.breaker, clock=app.state.clock)
         # The same for retry budgets: they count retries across all requests.
         app.state.retry_budgets = RetryBudgets(config.retry, clock=app.state.clock)
+        # And bulkheads: they count calls in flight across all requests.
+        app.state.bulkheads = Bulkheads(config.bulkhead)
         yield
 
 

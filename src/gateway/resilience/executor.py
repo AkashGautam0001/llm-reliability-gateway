@@ -27,6 +27,13 @@ next candidate. Every call's outcome is reported back, so the breakers learn fro
 traffic. If every candidate is skipped, the request fails at once with 503
 ``all_providers_unavailable``, with a Retry-After of the soonest cooldown end.
 
+Bulkheads (optional, one per provider from ``Bulkheads``): after the breaker, each call
+takes a slot in its provider's bulkhead, waiting at most ``max_wait_s`` (never past the
+deadline). A full bulkhead is skipped like an open breaker: the provider is busy, so the
+next candidate gets the request. The slot is held until the call ends; for a stream,
+until the stream ends. A breaker permit and a bulkhead slot together are a call's
+*lease*, given back exactly once whichever way the call ends.
+
 Streaming: fallback is only possible **before the first chunk**. Until then a stream is
 just an attempt that may fail; once a chunk has been handed on, the client has part of
 an answer, and a failure is reported in the stream instead (see ``sse_body``).
@@ -47,6 +54,7 @@ from gateway.domain import ChatChunk, ChatRequest, ChatResult, ProviderError
 from gateway.providers import Provider
 from gateway.resilience.backoff import Backoff
 from gateway.resilience.breaker import BreakerRegistry, BreakerState, CircuitBreaker, Permit
+from gateway.resilience.bulkhead import Bulkhead, Bulkheads
 from gateway.resilience.retry import RetryAction, RetryDecision, classify
 from gateway.resilience.retry_budget import RetryBudget, RetryBudgets
 from gateway.resilience.timeouts import complete_within, stream_within
@@ -56,8 +64,6 @@ log = get_logger("gateway.executor")
 
 # An opened stream: who serves it, its first chunk (None if it ended at once), the rest.
 _OpenStream = tuple[Candidate, ChatChunk | None, AsyncGenerator[ChatChunk, None]]
-# A call's permit and the breaker it reports to; None when breakers are off.
-_Lease = tuple[CircuitBreaker, Permit] | None
 
 
 class Executor:
@@ -73,10 +79,12 @@ class Executor:
         context: RequestContext | None = None,
         breakers: BreakerRegistry | None = None,
         budgets: RetryBudgets | None = None,
+        bulkheads: Bulkheads | None = None,
     ) -> None:
         self._providers = providers
         self._breakers = breakers
         self._budgets = budgets
+        self._bulkheads = bulkheads
         self._retry = retry
         self._backoff = backoff or Backoff(base_s=retry.base_s, cap_s=retry.cap_s)
         self._clock = clock
@@ -99,7 +107,7 @@ class Executor:
             )
 
         result, lease = await self._run(candidates, deadline, attempt)
-        _settle(lease)
+        lease.settle()
         return result
 
     async def stream(
@@ -157,7 +165,7 @@ class Executor:
             raise
         finally:
             await chunks.aclose()
-            _settle(lease, cut, ignored=not finished and cut is None)
+            lease.settle(cut, ignored=not finished and cut is None)
 
     def _stream_cut(
         self, candidate: Candidate, error: ProviderError, *, received: int, deadline: Deadline
@@ -196,33 +204,34 @@ class Executor:
         candidates: Sequence[Candidate],
         deadline: Deadline,
         attempt: Callable[[Candidate], Awaitable[T]],
-    ) -> tuple[T, _Lease]:
+    ) -> tuple[T, "_Lease"]:
         """The first successful attempt's result, and its lease for the caller to settle:
-        a result can still turn out bad (a stream cut later)."""
+        a result can still turn out bad (a stream cut later), and a stream keeps its
+        bulkhead slot until it ends."""
         if not candidates:
             msg = "the executor needs at least one candidate"
             raise ValueError(msg)
         attempts_left = self._retry.max_attempts
         last_error: ProviderError | None = None
-        skipped: list[CircuitBreaker] = []
+        skipped: list[CircuitBreaker] = []  # breakers that refused a candidate
+        busy = False  # a candidate was skipped for a full bulkhead
         for index, candidate in enumerate(candidates):
             untried = len(candidates) - index - 1  # fallbacks after this candidate
             breaker = self._breaker_for(candidate)
             budget = None if self._budgets is None else self._budgets.get(candidate.provider)
+            bulkhead = None if self._bulkheads is None else self._bulkheads.get(candidate.provider)
             retries = 0
             while True:
                 # Asked before every attempt, retries too: our own failures may have just
-                # opened it.
-                lease: _Lease = None
-                state: BreakerState | None = None
-                if breaker is not None:
-                    state = breaker.state
-                    permit = breaker.try_acquire()
-                    if permit is None:
-                        self._skip(candidate, state, untried=untried)
+                # opened the breaker, and other requests may have filled the bulkhead.
+                state = None if breaker is None else breaker.state
+                lease = await self._lease(breaker, state, bulkhead, deadline)
+                if isinstance(lease, str):  # refused: the reason it's skipped
+                    self._skip(candidate, lease, state, untried=untried)
+                    busy = busy or lease == _BULKHEAD_FULL
+                    if breaker is not None and lease != _BULKHEAD_FULL:
                         skipped.append(breaker)
-                        break
-                    lease = (breaker, permit)
+                    break
                 # No "is there time?" check here: classify() already fails a request with
                 # no time left, and an attempt started at the deadline fails at once.
                 attempts_left -= 1
@@ -233,7 +242,7 @@ class Executor:
                 try:
                     result = await attempt(candidate)
                 except ProviderError as error:
-                    _settle(lease, error)
+                    lease.settle(error)
                     last_error = error
                     decision = classify(
                         error,
@@ -257,9 +266,9 @@ class Executor:
                         break
                     raise
                 except BaseException:
-                    # Cancelled (the client left): no verdict, but free the permit, or a
-                    # half-open breaker would wait forever for this probe.
-                    _settle(lease, ignored=True)
+                    # Cancelled (the client left): no verdict, but free the permit and the
+                    # slot, or a half-open breaker would wait forever for this probe.
+                    lease.settle(ignored=True)
                     raise
                 self._end(candidate, start, state)
                 self.served_by = candidate
@@ -268,22 +277,55 @@ class Executor:
         # raises. After a real failure, that error says more than "unavailable".
         if last_error is not None:
             raise last_error
+        # A full bulkhead can free up any moment: no wait worth advising then.
         waits = [wait for breaker in skipped if (wait := breaker.cooldown_left_s()) > 0]
-        raise AllProvidersUnavailableError(retry_after_s=min(waits) if waits else None)
+        retry_after_s = min(waits) if waits and not busy else None
+        raise AllProvidersUnavailableError(retry_after_s=retry_after_s)
+
+    async def _lease(
+        self,
+        breaker: CircuitBreaker | None,
+        state: BreakerState | None,
+        bulkhead: Bulkhead | None,
+        deadline: Deadline,
+    ) -> "_Lease | str":
+        """Permission for one call: a lease, or the reason the candidate is skipped.
+
+        The breaker first: it answers at once, and an open one saves waiting for a slot.
+        """
+        lease = _Lease()
+        if breaker is not None and state is not None:
+            permit = breaker.try_acquire()
+            if permit is None:
+                return f"breaker_{state.value}"
+            lease.permit = (breaker, permit)
+        if bulkhead is not None:
+            try:
+                acquired = await bulkhead.try_acquire(max_wait_s=deadline.remaining())
+            except BaseException:
+                lease.settle(ignored=True)  # cancelled while waiting: give the permit back
+                raise
+            if not acquired:
+                lease.settle(ignored=True)  # no call made: nothing for the breaker to learn
+                return _BULKHEAD_FULL
+            lease.bulkhead = bulkhead
+        return lease
 
     def _breaker_for(self, candidate: Candidate) -> CircuitBreaker | None:
         if self._breakers is None:
             return None
         return self._breakers.get(candidate.provider, candidate.model)
 
-    def _skip(self, candidate: Candidate, state: BreakerState, *, untried: int) -> None:
+    def _skip(
+        self, candidate: Candidate, reason: str, state: BreakerState | None, *, untried: int
+    ) -> None:
         action = RetryAction.FALLBACK if untried else RetryAction.FAIL
-        reason = f"breaker_{state.value}"
         log.info(
             "attempt_skipped",
             provider=candidate.provider,
             model=candidate.model,
-            breaker=state.value,
+            reason=reason,
+            breaker=None if state is None else state.value,
             action=action.value,
         )
         if self._context is None:
@@ -297,7 +339,7 @@ class Executor:
                 duration_ms=0.0,
                 action=action.value,
                 reason=reason,
-                breaker=state.value,
+                breaker=None if state is None else state.value,
             )
         )
 
@@ -382,15 +424,33 @@ class Executor:
         )
 
 
-def _settle(lease: _Lease, error: ProviderError | None = None, *, ignored: bool = False) -> None:
-    """Report a call's outcome to its breaker (if any): success, the error, or nothing."""
-    if lease is None:
-        return
-    breaker, permit = lease
-    if ignored:
-        breaker.record_ignored(permit)
-    else:
-        breaker.record(permit, error)
+_BULKHEAD_FULL = "bulkhead_full"
+
+
+class _Lease:
+    """What one call holds while it runs: a breaker permit and a bulkhead slot, each
+    optional. Settled exactly once, by whoever learns how the call ended."""
+
+    __slots__ = ("_settled", "bulkhead", "permit")
+
+    def __init__(self) -> None:
+        self.permit: tuple[CircuitBreaker, Permit] | None = None
+        self.bulkhead: Bulkhead | None = None
+        self._settled = False
+
+    def settle(self, error: ProviderError | None = None, *, ignored: bool = False) -> None:
+        """Give the slot back and tell the breaker: success, ``error``, or nothing."""
+        if self._settled:
+            return
+        self._settled = True
+        if self.bulkhead is not None:
+            self.bulkhead.release()
+        if self.permit is not None:
+            breaker, permit = self.permit
+            if ignored:
+                breaker.record_ignored(permit)
+            else:
+                breaker.record(permit, error)
 
 
 @dataclass(frozen=True, slots=True)

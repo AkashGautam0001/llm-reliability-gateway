@@ -10,6 +10,7 @@ from gateway.core.context import RequestContext, current_request_context
 from gateway.core.deadline import DEADLINE_HEADER, Deadline, parse_deadline_header
 from gateway.providers import Provider
 from gateway.resilience.breaker import BreakerRegistry
+from gateway.resilience.bulkhead import Bulkheads
 from gateway.resilience.executor import Executor
 from gateway.resilience.retry_budget import RetryBudgets
 from gateway.routing import Router
@@ -109,6 +110,15 @@ async def get_retry_budgets(request: Request) -> RetryBudgets:
 RetryBudgetsDep = Annotated[RetryBudgets, Depends(get_retry_budgets)]
 
 
+async def get_bulkheads(request: Request) -> Bulkheads:
+    """The app's bulkheads, shared by all requests. Tests override it to use small ones."""
+    bulkheads: Bulkheads = request.app.state.bulkheads
+    return bulkheads
+
+
+BulkheadsDep = Annotated[Bulkheads, Depends(get_bulkheads)]
+
+
 async def get_executor(
     providers: ProvidersDep,
     routes: RouterDep,
@@ -116,9 +126,10 @@ async def get_executor(
     context: RequestContextDep,
     breakers: BreakersDep,
     budgets: RetryBudgetsDep,
+    bulkheads: BulkheadsDep,
 ) -> Executor:
     """A fresh executor for this request, with the routing config's retry settings and
-    the app's breakers and retry budgets.
+    the app's breakers, retry budgets and bulkheads.
 
     Tests override it to inject a seeded or instant backoff.
     """
@@ -129,6 +140,7 @@ async def get_executor(
         context=context,
         breakers=breakers,
         budgets=budgets,
+        bulkheads=bulkheads,
     )
 
 

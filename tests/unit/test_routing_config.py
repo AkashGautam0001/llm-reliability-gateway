@@ -210,6 +210,14 @@ RULES: dict[str, tuple[Edit, str]] = {
         set_in("breaker", {"failure_rate": 0}),
         "breaker.failure_rate: Input should be greater than 0",
     ),
+    "bulkhead-for-unknown-provider": (
+        set_in("bulkhead", {"providers": {"opnai": 4}}),
+        "bulkhead.providers: unknown providers ['opnai'] (known: mock, openai)",
+    ),
+    "bulkhead-of-zero": (
+        set_in("bulkhead", {"providers": {"mock": 0}}),
+        "bulkhead.providers.mock: Input should be greater than or equal to 1",
+    ),
     "typo-in-key": (
         set_in("aliases.fast.candidtes", []),
         "aliases.fast.candidtes: Extra inputs are not permitted",

@@ -168,6 +168,26 @@ class BreakerConfig(_Config):
         return self
 
 
+class BulkheadConfig(_Config):
+    """Concurrent calls each provider may have in flight (see ``resilience/bulkhead.py``)."""
+
+    max_concurrent: int = Field(default=64, ge=1)  # per provider, unless overridden below
+    max_wait_s: float = Field(default=0.05, ge=0)  # for a free slot, before falling back
+    providers: dict[str, Annotated[int, Field(ge=1)]] = Field(default_factory=dict)
+
+    @field_validator("providers")
+    @classmethod
+    def _providers_are_known(
+        cls, providers: dict[str, int], info: ValidationInfo
+    ) -> dict[str, int]:
+        known: Collection[str] | None = (info.context or {}).get(KNOWN_PROVIDERS)
+        unknown = sorted(set(providers) - set(known)) if known is not None else []
+        if unknown:
+            msg = f"unknown providers {unknown} (known: {', '.join(sorted(known or ()))})"
+            raise ValueError(msg)
+        return providers
+
+
 class RoutingConfig(_Config):
     version: int = Field(ge=1)  # bump on every change: logs and cache keys record it
     aliases: dict[AliasName, AliasConfig] = Field(min_length=1)
@@ -176,6 +196,7 @@ class RoutingConfig(_Config):
     cache: dict[str, CacheConfig] = Field(default_factory=dict)  # per alias; absent = off
     retry: RetryConfig = RetryConfig()
     breaker: BreakerConfig = BreakerConfig()
+    bulkhead: BulkheadConfig = BulkheadConfig()
 
     @field_validator("models")
     @classmethod
