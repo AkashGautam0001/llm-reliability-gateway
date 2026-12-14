@@ -171,3 +171,10 @@ uv run pytest --live -m live --no-cov
 
 They also check that each recorded fixture still matches a live response, so a change in
 a provider's API shows up as a failing test rather than in production.
+
+## License
+
+Copyright (c) 2026 Akash Gautam. All rights reserved.
+
+This is proprietary software. You may view the source for evaluation, but you may not
+copy, modify, distribute or use it without written permission. See [LICENSE](LICENSE).
