@@ -1,4 +1,5 @@
 # The gateway, two mock providers, PostgreSQL and Redis. Start with: docker compose up --build --wait
+# Migrations run first, in the one-shot `migrate` service; the gateway waits for it to succeed.
 #
 # Switch a mock's behaviour from the host, e.g.:
 #   curl -X POST localhost:9101/_mock/scenario -H "content-type: application/json" \
@@ -12,6 +13,8 @@ x-hardening: &hardening
   cap_drop: [ALL]
   restart: unless-stopped
 
+x-database-dsn: &database-dsn postgresql+asyncpg://gateway:${POSTGRES_PASSWORD:-gateway}@postgres:5432/gateway
+
 services:
   gateway:
     build:
@@ -23,18 +26,34 @@ services:
       GATEWAY_ENV: dev
       GATEWAY_LOG__LEVEL: INFO
       GATEWAY_MOCK__BASE_URL: http://mock-a:9000/v1
-      GATEWAY_DATABASE__DSN: postgresql+asyncpg://gateway:${POSTGRES_PASSWORD:-gateway}@postgres:5432/gateway
+      GATEWAY_DATABASE__DSN: *database-dsn
       GATEWAY_REDIS__DSN: redis://redis:6379/0
     ports:
       - "8000:8000"
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
       mock-a:
         condition: service_healthy
       mock-b:
+        condition: service_healthy
+
+  # One-shot: upgrades the schema to the latest migration, then exits. A separate step,
+  # not part of gateway startup, so several gateway replicas never race to migrate.
+  migrate:
+    image: llm-reliability-gateway:dev   # the gateway's image, built by the gateway service
+    <<: *hardening
+    restart: "no"
+    command: ["python", "-m", "gateway.db.migrate"]
+    environment:
+      GATEWAY_LOG__LEVEL: INFO
+      GATEWAY_DATABASE__DSN: *database-dsn
+    healthcheck:
+      disable: true                       # the image's check probes HTTP; this serves none
+    depends_on:
+      postgres:
         condition: service_healthy
 
   mock-a: &mock

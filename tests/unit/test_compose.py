@@ -33,8 +33,23 @@ def test_datastore_ports_bind_to_localhost_only(services: dict[str, Any], name: 
 def test_gateway_waits_for_healthy_dependencies(services: dict[str, Any]) -> None:
     depends_on = services["gateway"]["depends_on"]
 
-    assert set(depends_on) == {"mock-a", "mock-b", "postgres", "redis"}
-    assert all(dep["condition"] == "service_healthy" for dep in depends_on.values())
+    assert depends_on == {
+        "migrate": {"condition": "service_completed_successfully"},
+        "redis": {"condition": "service_healthy"},
+        "mock-a": {"condition": "service_healthy"},
+        "mock-b": {"condition": "service_healthy"},
+    }
+
+
+def test_migrations_run_once_before_the_gateway(services: dict[str, Any]) -> None:
+    migrate = services["migrate"]
+
+    assert migrate["image"] == services["gateway"]["image"]
+    assert migrate["command"] == ["python", "-m", "gateway.db.migrate"]
+    assert migrate["restart"] == "no", "a one-shot job must not be restarted after it exits"
+    assert migrate["depends_on"] == {"postgres": {"condition": "service_healthy"}}
+    db = "GATEWAY_DATABASE__DSN"
+    assert migrate["environment"][db] == services["gateway"]["environment"][db]
 
 
 def test_gateway_reaches_datastores_by_service_name(services: dict[str, Any]) -> None:

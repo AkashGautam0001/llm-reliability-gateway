@@ -117,6 +117,19 @@ uv run pytest                 # tests with coverage (gate: 85%)
 uv run pre-commit run -a      # everything, on all files
 ```
 
+### Database migrations
+
+The schema is versioned with Alembic; the migrations live in `src/gateway/db/migrations/` and ship inside the package. `docker compose up` applies them in a one-shot `migrate` service before the gateway starts.
+
+```bash
+uv run python -m gateway.db.migrate                               # upgrade to the latest
+uv run alembic revision --autogenerate -m "add budgets"           # after changing a model
+uv run alembic upgrade head --sql                                 # print the SQL, run nothing
+uv run alembic downgrade -1                                       # undo the last one
+```
+
+Both read the database URL from the gateway's settings (`GATEWAY_DATABASE__DSN` or `.env`). A test fails if a model changes without a migration.
+
 The database tests (`tests/db/`) start a throwaway PostgreSQL with Testcontainers, so they need Docker running. Without it they are skipped locally; in CI they fail instead.
 
 ### Provider tests
