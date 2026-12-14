@@ -19,6 +19,7 @@ from pydantic import AnyHttpUrl
 
 from gateway.main import create_app
 from gateway.settings import MockProviderSettings, Settings
+from tests.conftest import skip_auth
 
 URL = "/v1/chat/completions"
 MESSAGES: list[Any] = [{"role": "user", "content": "Tell me a short story"}]
@@ -103,7 +104,7 @@ async def test_upstream_cut_mid_stream_is_an_sdk_error(
 @pytest.fixture
 def gateway_url(settings: Settings) -> Iterator[str]:
     server = uvicorn.Server(
-        uvicorn.Config(create_app(settings), host="127.0.0.1", port=0, log_config=None)
+        uvicorn.Config(skip_auth(create_app(settings)), host="127.0.0.1", port=0, log_config=None)
     )
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()

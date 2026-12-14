@@ -387,7 +387,7 @@ async def as_seen_by_the_sdk(
                     tool["name"] += call.function.name or ""
                     tool["arguments"] += call.function.arguments or ""
             seen["finish"] = choice.finish_reason or seen["finish"]
-    app.dependency_overrides.clear()
+    del app.dependency_overrides[get_providers]
     await upstream.aclose()
     return seen
 

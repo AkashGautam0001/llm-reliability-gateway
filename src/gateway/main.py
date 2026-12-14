@@ -3,14 +3,17 @@
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 
 from gateway import __version__
 from gateway.api import chat, health, models
+from gateway.api.dependencies import authenticate
 from gateway.api.errors import register_exception_handlers
 from gateway.api.limits import BodySizeLimitMiddleware
 from gateway.api.middleware import RequestContextMiddleware
 from gateway.api.overload import LoadSheddingMiddleware
+from gateway.auth.authenticator import Authenticator
+from gateway.auth.store import SqlKeyStore
 from gateway.core.clock import SYSTEM_CLOCK
 from gateway.core.logging import configure_logging
 from gateway.db import create_db_engine, create_session_factory
@@ -40,6 +43,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     db_engine = create_db_engine(settings.database)
     app.state.db_engine = db_engine
     app.state.db_sessions = create_session_factory(db_engine)
+    authenticator = Authenticator(
+        SqlKeyStore(app.state.db_sessions),
+        settings.auth,
+        env=settings.env,
+        clock=app.state.clock,
+    )
+    app.state.authenticator = authenticator
     try:
         # One pooled client for every upstream call: connections (and their TLS handshakes)
         # are reused across requests. `async with` closes them all on shutdown.
@@ -66,6 +76,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             app.state.bulkheads = Bulkheads(config.bulkhead)
             yield
     finally:
+        # Background last_used_at writes first: they need the pool closed just below.
+        await authenticator.aclose()
         # Close every pooled connection, so Postgres isn't left with idle sessions.
         await db_engine.dispose()
 
@@ -91,8 +103,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.clock = SYSTEM_CLOCK  # tests override get_clock instead
     register_exception_handlers(app)
     app.include_router(health.router)
-    app.include_router(chat.router)
-    app.include_router(models.router)
+    # Every /v1 route needs an API key; /healthz doesn't, so probes need no secret.
+    authenticated = [Depends(authenticate)]
+    app.include_router(chat.router, dependencies=authenticated)
+    app.include_router(models.router, dependencies=authenticated)
     # One limiter for the app's life, in app.state so tests can watch it.
     overload = settings.overload
     app.state.admission = AdmissionLimiter(

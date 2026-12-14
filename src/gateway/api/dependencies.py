@@ -4,8 +4,11 @@ from collections.abc import AsyncIterator, Mapping
 from typing import Annotated
 
 from fastapi import Depends, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from gateway.auth.authenticator import Authenticator
+from gateway.auth.principal import Principal
 from gateway.core.clock import Clock
 from gateway.core.context import RequestContext, current_request_context
 from gateway.core.deadline import DEADLINE_HEADER, Deadline, parse_deadline_header
@@ -161,3 +164,36 @@ async def get_session(request: Request) -> AsyncIterator[AsyncSession]:
 
 
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
+
+
+async def get_authenticator(request: Request) -> Authenticator:
+    """The app's authenticator. Tests swap it for one backed by an in-memory key store."""
+    authenticator: Authenticator = request.app.state.authenticator
+    return authenticator
+
+
+AuthenticatorDep = Annotated[Authenticator, Depends(get_authenticator)]
+
+# auto_error=False: without a usable header we still answer with our own 401 envelope,
+# not FastAPI's 403. Declaring it here also documents the scheme in the OpenAPI schema.
+_bearer = HTTPBearer(auto_error=False, description="A gateway API key: `gw_<env>_...`.")
+
+
+async def authenticate(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
+    authenticator: AuthenticatorDep,
+    context: RequestContextDep,
+) -> Principal:
+    """The caller, from ``Authorization: Bearer <key>``, or a 401.
+
+    Installed on every ``/v1`` router in ``create_app``, so no route can forget it. A
+    route that needs the caller takes ``PrincipalDep``: FastAPI runs a dependency once
+    per request, so that costs nothing extra.
+    """
+    presented = None if credentials is None else credentials.credentials.strip()
+    principal = await authenticator.authenticate(presented)
+    context.principal = principal
+    return principal
+
+
+PrincipalDep = Annotated[Principal, Depends(authenticate)]

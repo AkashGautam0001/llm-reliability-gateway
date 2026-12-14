@@ -1,8 +1,14 @@
 """Test doubles shared across test modules (importable as ``tests.fakes``)."""
 
 import asyncio
+import uuid
 from collections.abc import AsyncIterator
+from datetime import datetime
 
+from pydantic import SecretStr
+
+from gateway.auth.keys import generate_api_key, hash_api_key
+from gateway.auth.store import StoredKey
 from gateway.domain import (
     ChatChunk,
     ChatRequest,
@@ -12,6 +18,7 @@ from gateway.domain import (
     Usage,
 )
 from gateway.providers import CallTimeouts
+from gateway.settings import Environment
 
 DEFAULT_CHUNKS: tuple[ChatChunk | ProviderError, ...] = (
     ChatChunk(content="Hello"),
@@ -100,3 +107,49 @@ class FakeClock:
             msg = "a monotonic clock never goes backwards"
             raise ValueError(msg)
         self.now += seconds
+
+
+class FakeKeyStore:
+    """A ``KeyStore`` in memory, counting lookups and recording ``touch`` calls."""
+
+    def __init__(self) -> None:
+        self.rows: dict[str, StoredKey] = {}
+        self.finds = 0
+        self.touches: list[tuple[uuid.UUID, datetime]] = []
+        self.touch_error: Exception | None = None
+        self.touch_gate: asyncio.Event | None = None  # when set, touch waits for it
+
+    def issue(
+        self,
+        pepper: SecretStr,
+        *,
+        env: Environment = "test",
+        tenant_name: str = "acme",
+        tenant_id: uuid.UUID | None = None,
+        expires_at: datetime | None = None,
+        revoked_at: datetime | None = None,
+    ) -> tuple[str, StoredKey]:
+        """Create a key the way the CLI will: return the plain key and the stored row."""
+        key = generate_api_key(env)
+        row = StoredKey(
+            key_id=uuid.uuid4(),
+            prefix=key.prefix,
+            key_hash=hash_api_key(key, pepper),
+            tenant_id=tenant_id or uuid.uuid4(),
+            tenant_name=tenant_name,
+            expires_at=expires_at,
+            revoked_at=revoked_at,
+        )
+        self.rows[key.prefix] = row
+        return key.plaintext(), row
+
+    async def find(self, prefix: str) -> StoredKey | None:
+        self.finds += 1
+        return self.rows.get(prefix)
+
+    async def touch(self, key_id: uuid.UUID, at: datetime) -> None:
+        if self.touch_gate is not None:
+            await self.touch_gate.wait()
+        if self.touch_error is not None:
+            raise self.touch_error
+        self.touches.append((key_id, at))

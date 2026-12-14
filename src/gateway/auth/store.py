@@ -1,0 +1,72 @@
+"""Where API keys are looked up: a protocol, and its PostgreSQL implementation."""
+
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Protocol
+
+from sqlalchemy import or_, select, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from gateway.db import ApiKey, Tenant
+
+
+@dataclass(frozen=True, slots=True)
+class StoredKey:
+    """One key's row, joined with its tenant: everything authentication needs."""
+
+    key_id: uuid.UUID
+    prefix: str
+    key_hash: bytes = field(repr=False)
+    tenant_id: uuid.UUID
+    tenant_name: str
+    expires_at: datetime | None
+    revoked_at: datetime | None
+
+
+class KeyStore(Protocol):
+    async def find(self, prefix: str) -> StoredKey | None:
+        """The key with this prefix, revoked or not, or None if there is none."""
+        ...
+
+    async def touch(self, key_id: uuid.UUID, at: datetime) -> None:
+        """Record that the key was used at ``at``."""
+        ...
+
+
+class SqlKeyStore:
+    def __init__(self, sessions: async_sessionmaker[AsyncSession]) -> None:
+        self._sessions = sessions
+
+    async def find(self, prefix: str) -> StoredKey | None:
+        query = (
+            select(ApiKey, Tenant.name)
+            .join(Tenant, ApiKey.tenant_id == Tenant.id)
+            .where(ApiKey.prefix == prefix)  # unique, so one indexed lookup
+        )
+        async with self._sessions() as session:
+            row = (await session.execute(query)).one_or_none()
+        if row is None:
+            return None
+        key, tenant_name = row
+        return StoredKey(
+            key_id=key.id,
+            prefix=key.prefix,
+            key_hash=key.key_hash,
+            tenant_id=key.tenant_id,
+            tenant_name=tenant_name,
+            expires_at=key.expires_at,
+            revoked_at=key.revoked_at,
+        )
+
+    async def touch(self, key_id: uuid.UUID, at: datetime) -> None:
+        # Never moves last_used_at backwards, should two gateway instances race.
+        statement = (
+            update(ApiKey)
+            .where(ApiKey.id == key_id)
+            .where(or_(ApiKey.last_used_at.is_(None), ApiKey.last_used_at < at))
+            .values(last_used_at=at)
+        )
+        async with self._sessions() as session:
+            await session.execute(statement)
+            await session.commit()

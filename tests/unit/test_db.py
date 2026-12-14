@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.schema import CreateTable
 
 from gateway.api.dependencies import get_session
+from gateway.auth.authenticator import Authenticator
 from gateway.db import ApiKey, Base, Tenant, create_db_engine, create_session_factory
 from gateway.settings import DatabaseSettings
 
@@ -122,3 +123,24 @@ async def test_session_dependency_yields_a_session_and_closes_it(app: FastAPI) -
 
         with pytest.raises(StopAsyncIteration):
             await anext(sessions)
+
+
+async def test_lifespan_builds_the_authenticator_and_drains_it_before_the_pool(
+    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pending last_used_at writes need the pool: they must finish before it closes."""
+    order: list[str] = []
+
+    async def drain(self: Authenticator) -> None:
+        order.append("authenticator")
+
+    async def dispose(self: AsyncEngine) -> None:
+        order.append("engine")
+
+    monkeypatch.setattr(Authenticator, "aclose", drain)
+    monkeypatch.setattr(AsyncEngine, "dispose", dispose)
+
+    async with app.router.lifespan_context(app):
+        assert isinstance(app.state.authenticator, Authenticator)
+
+    assert order == ["authenticator", "engine"]

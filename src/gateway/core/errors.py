@@ -116,6 +116,10 @@ class AuthenticationError(GatewayError):
     code = "invalid_api_key"
     default_message = "Missing or invalid API key."
 
+    def headers(self) -> dict[str, str]:
+        # RFC 9110: a 401 must say which authentication scheme to use.
+        return {**super().headers(), "WWW-Authenticate": "Bearer"}
+
 
 class PermissionDeniedError(GatewayError):
     status = 403

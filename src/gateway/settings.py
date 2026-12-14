@@ -148,6 +148,14 @@ class AuthSettings(BaseModel):
     # the environment, never in the database, so a stolen database alone can't be used
     # to check guessed keys. Changing it invalidates every key issued so far.
     key_pepper: SecretStr = SecretStr(DEV_KEY_PEPPER)
+    # Key rows are cached in memory this long, so most requests skip the database. It is
+    # also how long a revoked key may keep working on an instance that cached it.
+    cache_ttl_s: float = Field(default=30.0, gt=0)
+    # Caps the cache's memory however many distinct keys are presented.
+    cache_max_keys: int = Field(default=10_000, ge=1)
+    # last_used_at is written at most once per key per this interval: it says whether a
+    # key is still in use, not how often, and a write per request would load the database.
+    last_used_interval_s: float = Field(default=60.0, gt=0)
 
 
 class Settings(BaseSettings):

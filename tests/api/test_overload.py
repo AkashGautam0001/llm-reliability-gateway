@@ -27,6 +27,7 @@ from gateway.domain import ChatRequest, ChatResult
 from gateway.main import create_app
 from gateway.providers import CallTimeouts
 from gateway.settings import OverloadSettings, Settings
+from tests.conftest import skip_auth
 from tests.fakes import FakeProvider
 
 URL = "/v1/chat/completions"
@@ -54,7 +55,7 @@ class FixedCapacity(FakeProvider):
 
 @asynccontextmanager
 async def gateway(overload: OverloadSettings) -> AsyncIterator[tuple[FastAPI, httpx2.AsyncClient]]:
-    app = create_app(Settings(_env_file=None, env="test", overload=overload))
+    app = skip_auth(create_app(Settings(_env_file=None, env="test", overload=overload)))
     backend = FixedCapacity()
     app.dependency_overrides[get_providers] = lambda: {"mock": backend}
     transport = httpx2.ASGITransport(app=app)

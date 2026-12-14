@@ -9,6 +9,7 @@ access-log line when the response starts.
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 
+from gateway.auth.principal import Principal
 from gateway.core.deadline import Deadline
 from gateway.domain import Usage
 
@@ -71,6 +72,8 @@ class RequestContext:
     """
 
     request_id: str
+    # Who is calling; set by the ``authenticate`` dependency once the key checks out.
+    principal: Principal | None = None
     provider: str | None = None  # the provider of the latest attempt
     model: str | None = None  # the provider model of the latest attempt
     attempts: int = 0
@@ -131,9 +134,14 @@ class RequestContext:
 
     def log_fields(self) -> dict[str, LogValue]:
         """Extra fields for the access-log line."""
+        fields: dict[str, LogValue] = {}
+        if self.principal is not None:
+            # Ids and the public prefix only: enough to trace a request to its caller.
+            fields["tenant_id"] = str(self.principal.tenant_id)
+            fields["key_prefix"] = self.principal.key_prefix
         if not self.attempts:
-            return {}
-        fields: dict[str, LogValue] = {
+            return fields
+        fields |= {
             "provider": self.provider or "",
             "model": self.model or "",
             "attempts": self.attempts,

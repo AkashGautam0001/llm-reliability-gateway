@@ -3,6 +3,7 @@
 import os
 import threading
 import time
+import uuid
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 
@@ -11,6 +12,8 @@ import pytest
 import uvicorn
 from fastapi import FastAPI
 
+from gateway.api.dependencies import authenticate
+from gateway.auth.principal import Principal
 from gateway.main import create_app
 from gateway.settings import Settings, get_settings
 from mock_provider.app import create_app as create_mock_app
@@ -57,9 +60,28 @@ def settings() -> Settings:
     return Settings(_env_file=None, env="test")
 
 
+# The caller every test is "authenticated" as, unless it tests authentication itself.
+TEST_PRINCIPAL = Principal(
+    tenant_id=uuid.UUID(int=1),
+    tenant_name="test-tenant",
+    key_id=uuid.UUID(int=2),
+    key_prefix="000000000000",
+)
+
+
+def skip_auth(app: FastAPI) -> FastAPI:
+    """Serve ``app`` as if every request carried a valid key for ``TEST_PRINCIPAL``.
+
+    For tests about something else, so they need no database and no key. Authentication
+    has its own tests (tests/api/test_auth.py), which build the app without this.
+    """
+    app.dependency_overrides[authenticate] = lambda: TEST_PRINCIPAL
+    return app
+
+
 @pytest.fixture
 def app(settings: Settings) -> FastAPI:
-    return create_app(settings)
+    return skip_auth(create_app(settings))
 
 
 @pytest.fixture

@@ -31,10 +31,17 @@ The `model` field is an alias (`fast`, `smart`) that [config/routing.yaml](confi
 uv run uvicorn mock_provider.app:app --port 9000      # terminal 1
 uv run python -m gateway                              # terminal 2 (GATEWAY_MOCK__BASE_URL defaults to :9000)
 curl http://127.0.0.1:8000/v1/chat/completions -H "content-type: application/json" \
+  -H "Authorization: Bearer $GATEWAY_API_KEY" \
   -d '{"model": "fast", "messages": [{"role": "user", "content": "hello"}]}'
 ```
 
-Any OpenAI SDK works too: point its `base_url` at `http://127.0.0.1:8000/v1`.
+Any OpenAI SDK works too: point its `base_url` at `http://127.0.0.1:8000/v1` and pass the gateway key as its `api_key`.
+
+### Authentication
+
+Every `/v1` route needs a gateway API key, sent as `Authorization: Bearer <key>`; `/healthz` doesn't. Keys look like `gw_<env>_<prefix>_<secret>` and work only in the environment they were issued for. The gateway stores only an HMAC of each key, keyed with `GATEWAY_AUTH__KEY_PEPPER` (required in prod; changing it invalidates every key). Keys live in PostgreSQL, so the gateway needs the database running.
+
+A missing, unknown or wrong key gets `401 invalid_api_key` with `WWW-Authenticate: Bearer`, and the OpenAI SDKs raise `AuthenticationError` without retrying. Only the holder of a valid secret is told that it is revoked or expired. Key rows are cached in memory for `GATEWAY_AUTH__CACHE_TTL_S` (30 s), which is also how long a revocation can take to reach a running gateway.
 
 With `"stream": true` the answer comes as Server-Sent Events (`text/event-stream`), chunk by chunk, ending with `data: [DONE]`, as OpenAI sends it. Usage is included only when you ask with `stream_options: {"include_usage": true}`. If the provider fails before the first chunk, you get a normal JSON error with the right status. If it fails mid-stream, you get a final `data: {"error": ...}` event and no `[DONE]` (the OpenAI SDKs raise on it). If your client disconnects, the gateway stops reading from the provider. Behind nginx, the gateway's `X-Accel-Buffering: no` header stops nginx from buffering the stream.
 
