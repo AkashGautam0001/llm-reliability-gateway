@@ -1,0 +1,200 @@
+"""``gateway``: the admin command line. Tenants and keys, without an admin HTTP API.
+
+    gateway tenants create acme
+    gateway keys create --tenant acme --name ci --alias fast
+    gateway keys list --tenant acme
+    gateway keys revoke 3f9a1c0b7d2e
+
+It talks to the database in the settings (``GATEWAY_DATABASE__DSN``), and issues keys
+for the configured ``GATEWAY_ENV``, hashed with ``GATEWAY_AUTH__KEY_PEPPER``: run it with
+the same environment as the gateway the keys are for. In compose:
+``docker compose exec gateway gateway keys list``.
+
+Output for scripts goes to stdout (a new key, the list); messages go to stderr.
+"""
+
+import asyncio
+import getpass
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
+from typing import Annotated, NoReturn
+
+import typer
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from gateway.admin import service
+from gateway.admin.service import AdminError, KeyInfo
+from gateway.db import create_db_engine, create_session_factory
+from gateway.settings import get_settings
+
+app = typer.Typer(
+    help="Administer the LLM reliability gateway.",
+    no_args_is_help=True,
+    add_completion=False,
+)
+tenants = typer.Typer(help="Manage tenants.", no_args_is_help=True)
+keys = typer.Typer(help="Issue, list and revoke API keys.", no_args_is_help=True)
+app.add_typer(tenants, name="tenants")
+app.add_typer(keys, name="keys")
+
+
+def default_actor() -> str:
+    try:
+        return f"cli:{getpass.getuser()}"
+    except Exception:  # no user name in this environment (e.g. a bare container uid)
+        return "cli:unknown"
+
+
+Actor = Annotated[
+    str,
+    typer.Option(
+        default_factory=default_actor,
+        show_default="cli:<your user name>",
+        help="Who to record in the audit log.",
+    ),
+]
+
+
+def run[T](work: Callable[[AsyncSession], Awaitable[T]]) -> T:
+    """Run ``work`` in one session on a short-lived engine; turn refusals into exit 1."""
+    settings = get_settings()
+
+    async def main() -> T:
+        engine = create_db_engine(settings.database)
+        try:
+            async with create_session_factory(engine)() as session:
+                return await work(session)
+        finally:
+            await engine.dispose()
+
+    try:
+        return asyncio.run(main())
+    except AdminError as error:
+        fail(str(error))
+    except (OSError, DBAPIError) as error:
+        # The DSN carries a password: name the error, never the connection string.
+        fail(f"cannot reach the database ({type(error).__name__}); is it running and migrated?")
+
+
+def fail(message: str) -> NoReturn:
+    typer.echo(f"error: {message}", err=True)
+    raise typer.Exit(code=1)
+
+
+# --- tenants ----------------------------------------------------------------------------------
+
+
+@tenants.command("create")
+def create_tenant(
+    name: Annotated[str, typer.Argument(help="Unique tenant name, e.g. acme.")],
+    actor: Actor,
+) -> None:
+    """Create a tenant. Prints its id."""
+    tenant = run(lambda session: service.create_tenant(session, name, actor=actor))
+    typer.echo(f"Created tenant {tenant.name!r}.", err=True)
+    typer.echo(str(tenant.id))
+
+
+# --- keys -------------------------------------------------------------------------------------
+
+
+@keys.command("create")
+def create_key(
+    tenant: Annotated[str, typer.Option(help="The tenant that owns the key.")],
+    name: Annotated[str, typer.Option(help="What the key is for, e.g. 'ci' or 'web-app'.")],
+    actor: Actor,
+    alias: Annotated[
+        list[str] | None, typer.Option(help="A model alias the key may use. Repeatable.")
+    ] = None,
+    all_aliases: Annotated[
+        bool, typer.Option("--all-aliases", help="Every alias, including future ones.")
+    ] = False,
+    admin: Annotated[bool, typer.Option("--admin", help="Allow the admin endpoints.")] = False,
+    expires_in_days: Annotated[
+        int | None, typer.Option(min=1, help="Expire the key after this many days.")
+    ] = None,
+) -> None:
+    """Issue a key. It is printed once, to stdout, and never stored."""
+    if alias and all_aliases:
+        fail("give either --alias or --all-aliases, not both")
+    settings = get_settings()
+    expires_at = (
+        None if expires_in_days is None else datetime.now(UTC) + timedelta(days=expires_in_days)
+    )
+    issued = run(
+        lambda session: service.create_key(
+            session,
+            tenant_name=tenant,
+            name=name,
+            aliases=alias or (),
+            all_aliases=all_aliases,
+            admin=admin,
+            expires_at=expires_at,
+            env=settings.env,
+            pepper=settings.auth.key_pepper,
+            actor=actor,
+        )
+    )
+    scopes = ", ".join(sorted(issued.aliases)) or "none"
+    expiry = "never" if issued.expires_at is None else issued.expires_at.isoformat()
+    typer.echo(
+        f"Created key {issued.key} for tenant {issued.tenant_name!r} "
+        f"(aliases: {scopes}; admin: {'yes' if issued.admin else 'no'}; expires: {expiry}).",
+        err=True,
+    )
+    typer.echo("Store it now: it is shown only this once and can't be recovered.", err=True)
+    typer.echo(issued.plaintext)
+
+
+@keys.command("revoke")
+def revoke_key(
+    prefix: Annotated[str, typer.Argument(help="The key's prefix, from 'keys list'.")],
+    actor: Actor,
+) -> None:
+    """Revoke a key. Running gateways refuse it within their auth cache TTL."""
+    now = datetime.now(UTC)
+    run(lambda session: service.revoke_key(session, prefix, now=now, actor=actor))
+    ttl = get_settings().auth.cache_ttl_s
+    typer.echo(f"Revoked key {prefix}. Gateways refuse it within {ttl:g} s.", err=True)
+
+
+def _when(value: datetime | None) -> str:
+    return "-" if value is None else value.astimezone(UTC).strftime("%Y-%m-%d %H:%M")
+
+
+@keys.command("list")
+def list_keys(
+    tenant: Annotated[str | None, typer.Option(help="Only this tenant's keys.")] = None,
+) -> None:
+    """List keys: prefixes and metadata only, never a secret."""
+    found: list[KeyInfo] = run(lambda session: service.list_keys(session, tenant_name=tenant))
+    if not found:
+        typer.echo("No keys.", err=True)
+        return
+    now = datetime.now(UTC)
+    header = ("PREFIX", "TENANT", "NAME", "STATUS", "ALIASES", "ADMIN", "EXPIRES", "LAST USED")
+    rows = [
+        (
+            k.prefix,
+            k.tenant_name,
+            k.name,
+            k.status(now),
+            ",".join(k.aliases) or "-",
+            "yes" if k.admin else "no",
+            _when(k.expires_at),
+            _when(k.last_used_at),
+        )
+        for k in found
+    ]
+    widths = [max(len(row[i]) for row in (header, *rows)) for i in range(len(header))]
+    for row in (header, *rows):
+        typer.echo("  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)))
+
+
+def main() -> None:
+    app()
+
+
+if __name__ == "__main__":
+    main()

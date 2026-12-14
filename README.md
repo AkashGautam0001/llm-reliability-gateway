@@ -45,6 +45,20 @@ A missing, unknown or wrong key gets `401 invalid_api_key` with `WWW-Authenticat
 
 Each key has scopes. Its alias list says which models it may call (`*` for all, including aliases added later). A new key starts with none, so least privilege is the default. `GET /v1/models` lists only the key's aliases. Calling or retrieving any other alias gets `403 alias_not_allowed`, even if that alias doesn't exist, so a key learns nothing outside its scope. A separate admin flag opens the management endpoints and grants no aliases by itself. Changes to a key's scopes, like revocations, reach a running gateway within the cache TTL.
 
+### Issuing keys
+
+The `gateway` command (installed with the package, and present in the image) manages tenants and keys directly in the database. There is no admin HTTP API to expose. Run it with the same `GATEWAY_ENV`, `GATEWAY_DATABASE__DSN` and `GATEWAY_AUTH__KEY_PEPPER` as the gateway the keys are for.
+
+```bash
+gateway tenants create acme
+gateway keys create --tenant acme --name web-app --alias fast --alias smart   # or --all-aliases; --admin; --expires-in-days 90
+gateway keys list [--tenant acme]
+gateway keys revoke 3f9a1c0b7d2e
+docker compose exec gateway gateway keys list                                   # the same, inside compose
+```
+
+`keys create` prints the new key to stdout, once. Only its HMAC is stored, so a lost key can't be recovered, only replaced. Messages go to stderr, so `KEY=$(gateway keys create ...)` captures just the key. A key must be granted something (an alias, `--all-aliases` or `--admin`). Every create and revoke is written to the `audit_log` table in the same transaction, with the acting user (`--actor`, by default `cli:<your user name>`).
+
 With `"stream": true` the answer comes as Server-Sent Events (`text/event-stream`), chunk by chunk, ending with `data: [DONE]`, as OpenAI sends it. Usage is included only when you ask with `stream_options: {"include_usage": true}`. If the provider fails before the first chunk, you get a normal JSON error with the right status. If it fails mid-stream, you get a final `data: {"error": ...}` event and no `[DONE]` (the OpenAI SDKs raise on it). If your client disconnects, the gateway stops reading from the provider. Behind nginx, the gateway's `X-Accel-Buffering: no` header stops nginx from buffering the stream.
 
 The routing config is validated at startup: an unknown provider, a typo'd key or inconsistent timeouts stop the gateway with every problem listed. Set `GATEWAY_ROUTING_CONFIG` to use another file. An unknown alias gets `404 model_not_found`.

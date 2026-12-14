@@ -9,7 +9,7 @@ from sqlalchemy.schema import CreateTable
 
 from gateway.api.dependencies import get_session
 from gateway.auth.authenticator import Authenticator
-from gateway.db import ApiKey, Base, Tenant, create_db_engine, create_session_factory
+from gateway.db import ApiKey, AuditLog, Base, Tenant, create_db_engine, create_session_factory
 from gateway.settings import DatabaseSettings
 
 
@@ -71,6 +71,12 @@ def test_api_key_repr_never_shows_the_hash() -> None:
     assert "key_hash" not in repr(key)
     assert "dead" not in repr(key)
     assert repr(Tenant(name="acme")).endswith("name='acme')")
+
+
+def test_audit_log_repr_names_the_action_and_actor() -> None:
+    entry = AuditLog(action="key.revoke", actor="cli:alice", details={"prefix": "abc"})
+
+    assert repr(entry).startswith("AuditLog(action='key.revoke', actor='cli:alice'")
 
 
 async def test_lifespan_creates_the_engine_and_disposes_it(

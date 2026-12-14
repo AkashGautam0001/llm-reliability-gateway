@@ -19,8 +19,12 @@ dependencies = [
     "pyyaml>=6.0.2",
     "sqlalchemy[asyncio]>=2.0",
     "structlog>=26.1.0",
+    "typer>=0.29.3",
     "uvicorn[standard]>=0.56.0",
 ]
+
+[project.scripts]
+gateway = "gateway.cli:main"
 
 [build-system]
 requires = ["hatchling>=1.27"]

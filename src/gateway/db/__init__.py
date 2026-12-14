@@ -2,6 +2,6 @@
 
 from gateway.db.base import Base
 from gateway.db.engine import create_db_engine, create_session_factory
-from gateway.db.models import ApiKey, Tenant
+from gateway.db.models import ApiKey, AuditLog, Tenant
 
-__all__ = ["ApiKey", "Base", "Tenant", "create_db_engine", "create_session_factory"]
+__all__ = ["ApiKey", "AuditLog", "Base", "Tenant", "create_db_engine", "create_session_factory"]

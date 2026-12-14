@@ -47,7 +47,7 @@ def test_upgrade_head_creates_the_schema_the_models_describe(empty_database: str
     upgrade(dsn=empty_database)
 
     tables, current, diff = inspect_db(empty_database)
-    assert tables == {"alembic_version", "tenants", "api_keys"}
+    assert tables == {"alembic_version", "tenants", "api_keys", "audit_log"}
     assert current == revisions()[-1]
     # If this fails, a model changed without a migration: run `alembic revision --autogenerate`.
     assert diff == []

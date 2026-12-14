@@ -11,7 +11,7 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import ForeignKey, LargeBinary, String, func, text
-from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from gateway.db.base import Base
@@ -59,3 +59,27 @@ class ApiKey(Base):
     def __repr__(self) -> str:
         # Never the hash: reprs end up in logs and tracebacks.
         return f"ApiKey(id={self.id!s}, prefix={self.prefix!r}, tenant_id={self.tenant_id!s})"
+
+
+class AuditLog(Base):
+    """One administrative action: who did what, to what, and when. Append-only.
+
+    No foreign keys on purpose: an audit trail must outlive what it describes, so the
+    row saying a tenant was created stays after the tenant is deleted.
+    """
+
+    __tablename__ = "audit_log"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    at: Mapped[datetime] = mapped_column(server_default=func.now(), index=True)
+    actor: Mapped[str] = mapped_column(String(200))  # e.g. "cli:alice"
+    action: Mapped[str] = mapped_column(String(64))  # e.g. "key.create"
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(index=True)
+    target_id: Mapped[uuid.UUID | None]  # the tenant or key acted on
+    # What changed, for a human reading the trail. Never a secret or a key hash.
+    details: Mapped[dict[str, object]] = mapped_column(
+        JSONB, default=dict, server_default=text("'{}'")
+    )
+
+    def __repr__(self) -> str:
+        return f"AuditLog(action={self.action!r}, actor={self.actor!r}, target={self.target_id!s})"
