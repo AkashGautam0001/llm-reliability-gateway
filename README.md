@@ -58,11 +58,13 @@ Error responses have the body `{"error": {"type", "code", "message", "request_id
 ### With Docker
 
 ```bash
-docker compose up --build --wait     # gateway on :8000, mock-a on :9101, mock-b on :9102
+docker compose up --build --wait     # gateway :8000, mock-a :9101, mock-b :9102, postgres :5432, redis :6379
 curl http://127.0.0.1:8000/healthz
 MOCK_A_SCENARIO=primary_down docker compose up --wait   # start mock-a broken
 docker compose down
 ```
+
+The gateway starts only once PostgreSQL and Redis report healthy. Both keep their data in named volumes (`docker compose down -v` wipes them) and listen on localhost only. Set `POSTGRES_PASSWORD` for anything beyond local dev.
 
 The images run as a non-root user on a read-only filesystem. `docker build .` builds the gateway image; the mock is the `mock` target.
 

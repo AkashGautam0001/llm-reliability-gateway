@@ -102,6 +102,38 @@ class MockProviderSettings(ProviderSettings):
     base_url: AnyHttpUrl = AnyHttpUrl("http://127.0.0.1:9000/v1")
 
 
+def _scheme(dsn: SecretStr) -> str:
+    return dsn.get_secret_value().partition("://")[0]
+
+
+class DatabaseSettings(BaseModel):
+    """PostgreSQL: tenants, keys, budgets and usage. The DSN holds a password, so it is
+    a ``SecretStr`` and never shows up in logs or reprs."""
+
+    dsn: SecretStr = SecretStr("postgresql+asyncpg://gateway:gateway@127.0.0.1:5432/gateway")
+
+    @model_validator(mode="after")
+    def _async_driver(self) -> "DatabaseSettings":
+        # The engine is async, so the sync psycopg driver would block the event loop.
+        if _scheme(self.dsn) != "postgresql+asyncpg":
+            msg = "database.dsn must start with postgresql+asyncpg://"
+            raise ValueError(msg)
+        return self
+
+
+class RedisSettings(BaseModel):
+    """Redis: rate limits, cache and the usage stream."""
+
+    dsn: SecretStr = SecretStr("redis://127.0.0.1:6379/0")
+
+    @model_validator(mode="after")
+    def _redis_scheme(self) -> "RedisSettings":
+        if _scheme(self.dsn) not in {"redis", "rediss"}:
+            msg = "redis.dsn must start with redis:// or rediss://"
+            raise ValueError(msg)
+        return self
+
+
 class Settings(BaseSettings):
     """All gateway settings. Env vars use the ``GATEWAY_`` prefix and ``__`` for nesting.
 
@@ -117,6 +149,9 @@ class Settings(BaseSettings):
         env_ignore_empty=True,
         extra="forbid",
         frozen=True,
+        # Pydantic puts the rejected input in its error message, and here that can be
+        # an API key or a DSN with its password. The field path is enough to fix it.
+        hide_input_in_errors=True,
     )
 
     env: Environment = "dev"
@@ -131,6 +166,8 @@ class Settings(BaseSettings):
     openai: OpenAISettings = OpenAISettings()
     anthropic: AnthropicSettings = AnthropicSettings()
     mock: MockProviderSettings = MockProviderSettings()
+    database: DatabaseSettings = DatabaseSettings()
+    redis: RedisSettings = RedisSettings()
 
     @model_validator(mode="after")
     def _prod_requires_json_logs(self) -> "Settings":

@@ -131,3 +131,41 @@ def test_default_deadline_may_not_exceed_the_max(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setenv("GATEWAY_DEADLINE__MAX_S", "60")
     with pytest.raises(ValidationError, match="must not exceed max_s"):
         load()
+
+
+def test_datastore_dsns_default_to_local_compose() -> None:
+    settings = load()
+
+    assert settings.database.dsn.get_secret_value().startswith("postgresql+asyncpg://")
+    assert settings.redis.dsn.get_secret_value() == "redis://127.0.0.1:6379/0"
+
+
+def test_datastore_dsns_are_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GATEWAY_DATABASE__DSN", "postgresql+asyncpg://u:pg-planted@db/gw")
+    monkeypatch.setenv("GATEWAY_REDIS__DSN", "rediss://:redis-planted@cache:6380/1")
+
+    settings = load()
+
+    assert settings.database.dsn.get_secret_value() == "postgresql+asyncpg://u:pg-planted@db/gw"
+    assert settings.redis.dsn.get_secret_value() == "rediss://:redis-planted@cache:6380/1"
+    assert "pg-planted" not in repr(settings)
+    assert "redis-planted" not in repr(settings)
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "message"),
+    [
+        ("GATEWAY_DATABASE__DSN", "postgresql://u:p@db/gw", "postgresql\\+asyncpg://"),
+        ("GATEWAY_DATABASE__DSN", "mysql://u:p@db/gw", "postgresql\\+asyncpg://"),
+        ("GATEWAY_REDIS__DSN", "http://u:p@cache:6379", "redis:// or rediss://"),
+    ],
+)
+def test_datastore_dsn_scheme_is_checked_without_echoing_it(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str, message: str
+) -> None:
+    monkeypatch.setenv(name, value)
+
+    with pytest.raises(ValidationError, match=message) as exc_info:
+        load()
+
+    assert ":p@" not in str(exc_info.value)

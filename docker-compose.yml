@@ -1,4 +1,4 @@
-# The gateway and two mock providers. Start with: docker compose up --build --wait
+# The gateway, two mock providers, PostgreSQL and Redis. Start with: docker compose up --build --wait
 #
 # Switch a mock's behaviour from the host, e.g.:
 #   curl -X POST localhost:9101/_mock/scenario -H "content-type: application/json" \
@@ -23,9 +23,15 @@ services:
       GATEWAY_ENV: dev
       GATEWAY_LOG__LEVEL: INFO
       GATEWAY_MOCK__BASE_URL: http://mock-a:9000/v1
+      GATEWAY_DATABASE__DSN: postgresql+asyncpg://gateway:${POSTGRES_PASSWORD:-gateway}@postgres:5432/gateway
+      GATEWAY_REDIS__DSN: redis://redis:6379/0
     ports:
       - "8000:8000"
     depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
       mock-a:
         condition: service_healthy
       mock-b:
@@ -48,3 +54,47 @@ services:
       MOCK_SCENARIO: ${MOCK_B_SCENARIO:-healthy}
     ports:
       - "9102:9000"
+
+  # Datastores run the official images. They can't take the full hardening above:
+  # Postgres's entrypoint must chown its data directory, so it keeps its default
+  # capabilities. Ports bind to localhost only, for tests and psql/redis-cli from the host.
+  postgres:
+    image: postgres:17-alpine
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: gateway
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-gateway}   # dev default; set it anywhere real
+      POSTGRES_DB: gateway
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      # pg_isready answers only once the server accepts connections, not merely when
+      # the process is up (it restarts once during first-run initialisation).
+      test: ["CMD", "pg_isready", "-U", "gateway", "-d", "gateway"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+      start_period: 10s
+
+  redis:
+    image: redis:7-alpine
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    # Append-only file: the usage stream must survive a Redis restart.
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+volumes:
+  postgres-data:
+  redis-data:
