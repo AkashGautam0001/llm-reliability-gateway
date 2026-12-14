@@ -11,7 +11,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 
 from gateway.auth.keys import MalformedApiKeyError, parse_api_key, verify_api_key
-from gateway.auth.principal import Principal
+from gateway.auth.principal import Principal, Scopes
 from gateway.auth.store import KeyStore, StoredKey
 from gateway.core.clock import SYSTEM_CLOCK, Clock
 from gateway.core.errors import AuthenticationError
@@ -97,6 +97,7 @@ class Authenticator:
             tenant_name=row.tenant_name,
             key_id=row.key_id,
             key_prefix=row.prefix,
+            scopes=Scopes(aliases=row.aliases, admin=row.is_admin),
         )
 
     def _record_use(self, key_id: uuid.UUID, at: datetime) -> None:

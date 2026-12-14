@@ -5,12 +5,13 @@ can't start inside the loop an async test is already running.
 """
 
 import asyncio
+import uuid
 
 import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from sqlalchemy import Connection, inspect
+from sqlalchemy import Connection, inspect, text
 
 from gateway.db import Base
 from gateway.db.migrate import alembic_config, downgrade, upgrade
@@ -85,3 +86,46 @@ def test_without_a_dsn_the_settings_decide(
     upgrade()
 
     assert inspect_db(empty_database)[1] == revisions()[-1]
+
+
+def test_keys_from_before_scopes_keep_every_alias(empty_database: str) -> None:
+    """Adding scopes must not lock out existing clients: their keys get "*", while
+    keys created afterwards start with no aliases."""
+    upgrade("a3f1c9d2e7b4", dsn=empty_database)
+    tenant_id = uuid.uuid4()
+    insert_key = (
+        "INSERT INTO api_keys (id, tenant_id, name, prefix, key_hash) "
+        "VALUES (:id, :tenant, 'k', :prefix, :hash)"
+    )
+
+    def key_params(prefix: str) -> dict[str, object]:
+        return {"id": uuid.uuid4(), "tenant": tenant_id, "prefix": prefix, "hash": bytes(32)}
+
+    run_sql(
+        empty_database,
+        ("INSERT INTO tenants (id, name) VALUES (:id, 'acme')", {"id": tenant_id}),
+        (insert_key, key_params("old")),
+    )
+
+    upgrade(dsn=empty_database)
+    run_sql(empty_database, (insert_key, key_params("new")))
+
+    rows = run_sql(empty_database, ("SELECT prefix, aliases, is_admin FROM api_keys", {}))
+    assert sorted(rows) == [("new", [], False), ("old", ["*"], False)]
+
+
+def run_sql(dsn: str, *statements: tuple[str, dict[str, object]]) -> list[tuple[object, ...]]:
+    """Run statements in one transaction; return the last one's rows, if it has any."""
+
+    async def run() -> list[tuple[object, ...]]:
+        engine = engine_for(dsn)
+        try:
+            async with engine.begin() as conn:
+                result = None
+                for sql, params in statements:
+                    result = await conn.execute(text(sql), params)
+                return [tuple(row) for row in result] if result and result.returns_rows else []
+        finally:
+            await engine.dispose()
+
+    return asyncio.run(run())

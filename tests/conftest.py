@@ -13,7 +13,7 @@ import uvicorn
 from fastapi import FastAPI
 
 from gateway.api.dependencies import authenticate
-from gateway.auth.principal import Principal
+from gateway.auth.principal import ALL_ALIASES, Principal, Scopes
 from gateway.main import create_app
 from gateway.settings import Settings, get_settings
 from mock_provider.app import create_app as create_mock_app
@@ -66,6 +66,7 @@ TEST_PRINCIPAL = Principal(
     tenant_name="test-tenant",
     key_id=uuid.UUID(int=2),
     key_prefix="000000000000",
+    scopes=Scopes(aliases=frozenset({ALL_ALIASES})),
 )
 
 

@@ -9,6 +9,7 @@ import pytest
 from pydantic import SecretStr
 
 from gateway.auth.authenticator import EXPIRED, INVALID, MISSING, REVOKED, Authenticator
+from gateway.auth.principal import Scopes
 from gateway.core.errors import AuthenticationError
 from gateway.settings import AuthSettings
 from tests.fakes import FakeClock, FakeKeyStore
@@ -292,3 +293,13 @@ async def test_a_failed_write_is_logged_and_never_fails_the_request(
 
 async def test_aclose_with_nothing_pending_returns_at_once(auth: Authenticator) -> None:
     await asyncio.wait_for(auth.aclose(), timeout=1)
+
+
+async def test_the_principal_carries_the_key_scopes(
+    auth: Authenticator, store: FakeKeyStore
+) -> None:
+    plain, _ = store.issue(PEPPER, aliases=frozenset({"fast"}), is_admin=True)
+
+    principal = await auth.authenticate(plain)
+
+    assert principal.scopes == Scopes(aliases=frozenset({"fast"}), admin=True)

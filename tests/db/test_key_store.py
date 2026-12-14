@@ -74,3 +74,30 @@ async def test_touch_never_moves_last_used_backwards(
     await store.touch(key.id, T0)
 
     assert await last_used(sessions) == T0 + timedelta(minutes=5)
+
+
+async def test_find_returns_the_scopes(sessions: async_sessionmaker[AsyncSession]) -> None:
+    _, key = await add_key(sessions)
+    async with sessions() as session:
+        stored = await session.get_one(ApiKey, key.id)
+        stored.aliases = ["fast", "smart"]
+        stored.is_admin = True
+        await session.commit()
+
+    found = await SqlKeyStore(sessions).find(key.prefix)
+
+    assert found is not None
+    assert found.aliases == frozenset({"fast", "smart"})
+    assert found.is_admin is True
+
+
+async def test_a_new_key_has_no_scopes_by_default(
+    sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    """Least privilege: a key that wasn't granted anything can do nothing."""
+    _, key = await add_key(sessions)
+
+    found = await SqlKeyStore(sessions).find(key.prefix)
+
+    assert found is not None
+    assert (found.aliases, found.is_admin) == (frozenset(), False)

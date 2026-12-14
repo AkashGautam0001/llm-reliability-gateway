@@ -6,7 +6,13 @@ from fastapi import APIRouter, Request
 from fastapi.responses import Response, StreamingResponse
 
 from gateway.api.convert import to_chat_completion, to_domain
-from gateway.api.dependencies import DeadlineDep, ExecutorDep, RequestContextDep, RouterDep
+from gateway.api.dependencies import (
+    DeadlineDep,
+    ExecutorDep,
+    PrincipalDep,
+    RequestContextDep,
+    RouterDep,
+)
 from gateway.api.limits import LimitedChatRequest
 from gateway.api.streaming import (
     CLIENT_CLOSED_REQUEST,
@@ -33,6 +39,7 @@ router = APIRouter(tags=["chat"])
 async def create_chat_completion(
     http_request: Request,
     body: LimitedChatRequest,
+    principal: PrincipalDep,
     routes: RouterDep,
     executor: ExecutorDep,
     context: RequestContextDep,
@@ -53,6 +60,7 @@ async def create_chat_completion(
     stream, with no fallback. A client that leaves during that wait cancels the upstream
     call; after it, the server notices and cancels the stream (see ``sse_body``).
     """
+    principal.scopes.require_alias(body.model)
     request = to_domain(body)
     candidates = routes.candidates(request.model, request, streaming=body.stream)
     completion_id, created = new_completion_id(), int(time.time())

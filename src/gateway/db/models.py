@@ -10,7 +10,8 @@ relationship raises instead of quietly running a query, so lookups are explicit 
 import uuid
 from datetime import datetime
 
-from sqlalchemy import ForeignKey, LargeBinary, String, func
+from sqlalchemy import ForeignKey, LargeBinary, String, func, text
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column
 
 from gateway.db.base import Base
@@ -49,6 +50,11 @@ class ApiKey(Base):
     expires_at: Mapped[datetime | None]
     revoked_at: Mapped[datetime | None]
     last_used_at: Mapped[datetime | None]
+    # Scopes. Model aliases this key may use ("*" for all); empty, the default, is none.
+    aliases: Mapped[list[str]] = mapped_column(
+        ARRAY(String(64)), default=list, server_default=text("'{}'")
+    )
+    is_admin: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
 
     def __repr__(self) -> str:
         # Never the hash: reprs end up in logs and tracebacks.

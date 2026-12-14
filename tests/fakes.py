@@ -8,6 +8,7 @@ from datetime import datetime
 from pydantic import SecretStr
 
 from gateway.auth.keys import generate_api_key, hash_api_key
+from gateway.auth.principal import ALL_ALIASES
 from gateway.auth.store import StoredKey
 from gateway.domain import (
     ChatChunk,
@@ -128,6 +129,8 @@ class FakeKeyStore:
         tenant_id: uuid.UUID | None = None,
         expires_at: datetime | None = None,
         revoked_at: datetime | None = None,
+        aliases: frozenset[str] = frozenset({ALL_ALIASES}),
+        is_admin: bool = False,
     ) -> tuple[str, StoredKey]:
         """Create a key the way the CLI will: return the plain key and the stored row."""
         key = generate_api_key(env)
@@ -139,6 +142,8 @@ class FakeKeyStore:
             tenant_name=tenant_name,
             expires_at=expires_at,
             revoked_at=revoked_at,
+            aliases=aliases,
+            is_admin=is_admin,
         )
         self.rows[key.prefix] = row
         return key.plaintext(), row

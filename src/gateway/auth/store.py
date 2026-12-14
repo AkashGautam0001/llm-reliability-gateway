@@ -22,6 +22,8 @@ class StoredKey:
     tenant_name: str
     expires_at: datetime | None
     revoked_at: datetime | None
+    aliases: frozenset[str] = frozenset()
+    is_admin: bool = False
 
 
 class KeyStore(Protocol):
@@ -57,6 +59,8 @@ class SqlKeyStore:
             tenant_name=tenant_name,
             expires_at=key.expires_at,
             revoked_at=key.revoked_at,
+            aliases=frozenset(key.aliases),
+            is_admin=key.is_admin,
         )
 
     async def touch(self, key_id: uuid.UUID, at: datetime) -> None:

@@ -12,6 +12,7 @@ from gateway.auth.principal import Principal
 from gateway.core.clock import Clock
 from gateway.core.context import RequestContext, current_request_context
 from gateway.core.deadline import DEADLINE_HEADER, Deadline, parse_deadline_header
+from gateway.core.errors import PermissionDeniedError
 from gateway.providers import Provider
 from gateway.resilience.breaker import BreakerRegistry
 from gateway.resilience.bulkhead import Bulkheads
@@ -197,3 +198,17 @@ async def authenticate(
 
 
 PrincipalDep = Annotated[Principal, Depends(authenticate)]
+
+
+async def require_admin(principal: PrincipalDep) -> Principal:
+    """The caller, if its key is an admin key; otherwise 403 ``permission_denied``.
+
+    For management endpoints: ``dependencies=[Depends(require_admin)]``, or take
+    ``AdminDep`` to also get the caller.
+    """
+    if not principal.scopes.admin:
+        raise PermissionDeniedError("This endpoint needs an admin API key.")
+    return principal
+
+
+AdminDep = Annotated[Principal, Depends(require_admin)]
