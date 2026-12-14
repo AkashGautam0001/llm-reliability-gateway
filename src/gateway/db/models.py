@@ -1,0 +1,55 @@
+"""Tenants and their API keys.
+
+A tenant is the unit that owns keys and, later, budgets and usage. A key belongs to
+exactly one tenant; deleting the tenant deletes its keys.
+
+No ORM relationships between the two: with async sessions, touching an unloaded
+relationship raises instead of quietly running a query, so lookups are explicit joins.
+"""
+
+import uuid
+from datetime import datetime
+
+from sqlalchemy import ForeignKey, LargeBinary, String, func
+from sqlalchemy.orm import Mapped, mapped_column
+
+from gateway.db.base import Base
+
+
+class Tenant(Base):
+    __tablename__ = "tenants"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    name: Mapped[str] = mapped_column(String(100), unique=True)
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+    def __repr__(self) -> str:
+        return f"Tenant(id={self.id!s}, name={self.name!r})"
+
+
+class ApiKey(Base):
+    """One API key. Only its HMAC is stored: the plain key is shown once, at creation.
+
+    ``prefix`` is the public, non-secret part of the key. Authentication looks the row up
+    by prefix (unique, so indexed) and then compares hashes in constant time.
+    """
+
+    __tablename__ = "api_keys"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("tenants.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(100))
+    prefix: Mapped[str] = mapped_column(String(32), unique=True)
+    # HMAC-SHA256 digest: 32 raw bytes.
+    key_hash: Mapped[bytes] = mapped_column(LargeBinary(32))
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    # NULL means "never": no expiry, not revoked, not used yet.
+    expires_at: Mapped[datetime | None]
+    revoked_at: Mapped[datetime | None]
+    last_used_at: Mapped[datetime | None]
+
+    def __repr__(self) -> str:
+        # Never the hash: reprs end up in logs and tracebacks.
+        return f"ApiKey(id={self.id!s}, prefix={self.prefix!r}, tenant_id={self.tenant_id!s})"

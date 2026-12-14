@@ -1,9 +1,10 @@
 """Shared FastAPI dependencies."""
 
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
 from typing import Annotated
 
 from fastapi import Depends, Request
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from gateway.core.clock import Clock
 from gateway.core.context import RequestContext, current_request_context
@@ -145,3 +146,18 @@ async def get_executor(
 
 
 ExecutorDep = Annotated[Executor, Depends(get_executor)]
+
+
+async def get_session(request: Request) -> AsyncIterator[AsyncSession]:
+    """A database session for this request, closed when the request is done.
+
+    One session is one unit of work. Nothing commits implicitly: a route that writes
+    calls ``await session.commit()``, and whatever it left uncommitted is rolled back
+    when the session closes, so a request that fails halfway leaves no partial writes.
+    """
+    sessions: async_sessionmaker[AsyncSession] = request.app.state.db_sessions
+    async with sessions() as session:
+        yield session
+
+
+SessionDep = Annotated[AsyncSession, Depends(get_session)]

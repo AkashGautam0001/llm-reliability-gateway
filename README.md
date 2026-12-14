@@ -117,6 +117,8 @@ uv run pytest                 # tests with coverage (gate: 85%)
 uv run pre-commit run -a      # everything, on all files
 ```
 
+The database tests (`tests/db/`) start a throwaway PostgreSQL with Testcontainers, so they need Docker running. Without it they are skipped locally; in CI they fail instead.
+
 ### Provider tests
 
 Every adapter must pass one shared contract suite

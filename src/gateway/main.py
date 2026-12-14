@@ -13,6 +13,7 @@ from gateway.api.middleware import RequestContextMiddleware
 from gateway.api.overload import LoadSheddingMiddleware
 from gateway.core.clock import SYSTEM_CLOCK
 from gateway.core.logging import configure_logging
+from gateway.db import create_db_engine, create_session_factory
 from gateway.providers import Provider
 from gateway.providers.anthropic import AnthropicProvider
 from gateway.providers.http import create_http_client
@@ -34,30 +35,39 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     Shared clients (httpx, Redis, the database) are created and closed here.
     """
     settings: Settings = app.state.settings
-    # One pooled client for every upstream call: connections (and their TLS handshakes)
-    # are reused across requests. `async with` closes them all on shutdown.
-    async with create_http_client(settings.http) as http_client:
-        app.state.http_client = http_client
-        # Adapters by name; the routing config may only name these.
-        providers: dict[str, Provider] = {"mock": MockProvider(http_client, settings.mock)}
-        # Real providers only when their key is configured. A routing config that names
-        # one without a key then fails at startup with "unknown provider 'openai'".
-        if settings.openai.api_key is not None:
-            providers["openai"] = OpenAIProvider(http_client, settings.openai)
-        if settings.anthropic.api_key is not None:
-            providers["anthropic"] = AnthropicProvider(http_client, settings.anthropic)
-        app.state.providers = providers
-        # Fail fast: an invalid routing config stops startup with every problem listed,
-        # rather than surfacing as errors on the first requests.
-        config = load_routing_config(settings.routing_config, known_providers=providers.keys())
-        app.state.router = Router(config)
-        # Breakers must outlive requests to be any use: one registry for the app's life.
-        app.state.breakers = BreakerRegistry(config.breaker, clock=app.state.clock)
-        # The same for retry budgets: they count retries across all requests.
-        app.state.retry_budgets = RetryBudgets(config.retry, clock=app.state.clock)
-        # And bulkheads: they count calls in flight across all requests.
-        app.state.bulkheads = Bulkheads(config.bulkhead)
-        yield
+    # The database engine is a connection pool; creating it opens no connection, so the
+    # app starts even while Postgres is still coming up.
+    db_engine = create_db_engine(settings.database)
+    app.state.db_engine = db_engine
+    app.state.db_sessions = create_session_factory(db_engine)
+    try:
+        # One pooled client for every upstream call: connections (and their TLS handshakes)
+        # are reused across requests. `async with` closes them all on shutdown.
+        async with create_http_client(settings.http) as http_client:
+            app.state.http_client = http_client
+            # Adapters by name; the routing config may only name these.
+            providers: dict[str, Provider] = {"mock": MockProvider(http_client, settings.mock)}
+            # Real providers only when their key is configured. A routing config that names
+            # one without a key then fails at startup with "unknown provider 'openai'".
+            if settings.openai.api_key is not None:
+                providers["openai"] = OpenAIProvider(http_client, settings.openai)
+            if settings.anthropic.api_key is not None:
+                providers["anthropic"] = AnthropicProvider(http_client, settings.anthropic)
+            app.state.providers = providers
+            # Fail fast: an invalid routing config stops startup with every problem listed,
+            # rather than surfacing as errors on the first requests.
+            config = load_routing_config(settings.routing_config, known_providers=providers.keys())
+            app.state.router = Router(config)
+            # Breakers must outlive requests to be any use: one registry for the app's life.
+            app.state.breakers = BreakerRegistry(config.breaker, clock=app.state.clock)
+            # The same for retry budgets: they count retries across all requests.
+            app.state.retry_budgets = RetryBudgets(config.retry, clock=app.state.clock)
+            # And bulkheads: they count calls in flight across all requests.
+            app.state.bulkheads = Bulkheads(config.bulkhead)
+            yield
+    finally:
+        # Close every pooled connection, so Postgres isn't left with idle sessions.
+        await db_engine.dispose()
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:

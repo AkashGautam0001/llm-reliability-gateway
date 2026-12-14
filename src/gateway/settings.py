@@ -111,6 +111,11 @@ class DatabaseSettings(BaseModel):
     a ``SecretStr`` and never shows up in logs or reprs."""
 
     dsn: SecretStr = SecretStr("postgresql+asyncpg://gateway:gateway@127.0.0.1:5432/gateway")
+    # Connections kept open, and how many more may be opened under a burst.
+    pool_size: int = Field(default=10, ge=1)
+    max_overflow: int = Field(default=10, ge=0)
+    # How long a request waits for a free connection before failing.
+    pool_timeout_s: float = Field(default=5.0, gt=0)
 
     @model_validator(mode="after")
     def _async_driver(self) -> "DatabaseSettings":
