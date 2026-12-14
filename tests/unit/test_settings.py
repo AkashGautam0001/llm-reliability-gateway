@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from gateway.settings import Settings, get_settings
+from gateway.settings import DEV_KEY_PEPPER, Settings, get_settings
 
 
 def load() -> Settings:
@@ -93,6 +93,7 @@ def test_bad_value_fails_with_field_name(
 
 def test_prod_rejects_text_logs(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GATEWAY_ENV", "prod")
+    monkeypatch.setenv("GATEWAY_AUTH__KEY_PEPPER", "p" * 32)
     monkeypatch.setenv("GATEWAY_LOG__JSON_OUTPUT", "false")
 
     with pytest.raises(ValidationError, match="json_output must be true"):
@@ -169,3 +170,41 @@ def test_datastore_dsn_scheme_is_checked_without_echoing_it(
         load()
 
     assert ":p@" not in str(exc_info.value)
+
+
+def test_key_pepper_is_secret_with_a_dev_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert load().auth.key_pepper.get_secret_value() == DEV_KEY_PEPPER
+
+    monkeypatch.setenv("GATEWAY_AUTH__KEY_PEPPER", "pepper-planted-" + "x" * 32)
+    settings = load()
+
+    assert settings.auth.key_pepper.get_secret_value().startswith("pepper-planted-")
+    assert "pepper-planted" not in repr(settings)
+
+
+@pytest.mark.parametrize(
+    ("pepper", "message"),
+    [
+        (None, "must be set in prod"),
+        (DEV_KEY_PEPPER, "must be set in prod"),
+        ("short", "at least 32 characters"),
+    ],
+)
+def test_prod_requires_a_real_pepper(
+    monkeypatch: pytest.MonkeyPatch, pepper: str | None, message: str
+) -> None:
+    monkeypatch.setenv("GATEWAY_ENV", "prod")
+    if pepper is not None:
+        monkeypatch.setenv("GATEWAY_AUTH__KEY_PEPPER", pepper)
+
+    with pytest.raises(ValidationError, match=message) as exc_info:
+        load()
+
+    assert "short" not in str(exc_info.value)
+
+
+def test_prod_accepts_a_long_random_pepper(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GATEWAY_ENV", "prod")
+    monkeypatch.setenv("GATEWAY_AUTH__KEY_PEPPER", "q" * 32)
+
+    assert load().auth.key_pepper.get_secret_value() == "q" * 32

@@ -139,6 +139,17 @@ class RedisSettings(BaseModel):
         return self
 
 
+# Lets dev and tests run with no setup. Prod refuses to start with it.
+DEV_KEY_PEPPER = "dev-only-pepper-do-not-use-in-prod"
+
+
+class AuthSettings(BaseModel):
+    # The server-side secret every API key hash is keyed with (HMAC-SHA256). It lives in
+    # the environment, never in the database, so a stolen database alone can't be used
+    # to check guessed keys. Changing it invalidates every key issued so far.
+    key_pepper: SecretStr = SecretStr(DEV_KEY_PEPPER)
+
+
 class Settings(BaseSettings):
     """All gateway settings. Env vars use the ``GATEWAY_`` prefix and ``__`` for nesting.
 
@@ -173,11 +184,25 @@ class Settings(BaseSettings):
     mock: MockProviderSettings = MockProviderSettings()
     database: DatabaseSettings = DatabaseSettings()
     redis: RedisSettings = RedisSettings()
+    auth: AuthSettings = AuthSettings()
 
     @model_validator(mode="after")
     def _prod_requires_json_logs(self) -> "Settings":
         if self.env == "prod" and not self.log.json_output:
             msg = "log.json_output must be true when env is 'prod'"
+            raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
+    def _prod_requires_a_real_pepper(self) -> "Settings":
+        if self.env != "prod":
+            return self
+        pepper = self.auth.key_pepper.get_secret_value()
+        if pepper == DEV_KEY_PEPPER:
+            msg = "auth.key_pepper must be set in prod (the dev default is public)"
+            raise ValueError(msg)
+        if len(pepper) < 32:
+            msg = "auth.key_pepper must be at least 32 characters in prod"
             raise ValueError(msg)
         return self
 

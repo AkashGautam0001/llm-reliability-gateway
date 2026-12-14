@@ -30,7 +30,7 @@ async def test_docs_are_served_outside_prod(client: httpx2.AsyncClient) -> None:
 class TestProd:
     @pytest.fixture
     def settings(self) -> Settings:
-        return Settings(_env_file=None, env="prod")
+        return Settings(_env_file=None, env="prod", auth={"key_pepper": "p" * 32})
 
     async def test_docs_are_hidden(self, client: httpx2.AsyncClient) -> None:
         assert (await client.get("/docs")).status_code == 404
