@@ -157,6 +157,9 @@ class RateLimitSettings(BaseModel):
     its prompt plus its ``max_tokens`` (``reply_tokens`` when it sets none), and the
     reservation is settled to the provider's count afterwards. Every key gets
     ``default_tpm``; ``tpm_enabled`` turns the token limit off on its own.
+
+    If Redis fails, each instance limits on its own, in memory, at ``local_share`` of
+    every limit, until Redis answers again (checked every ``redis_retry_s``).
     """
 
     enabled: bool = True
@@ -164,6 +167,8 @@ class RateLimitSettings(BaseModel):
     tpm_enabled: bool = True
     default_tpm: int = Field(default=200_000, ge=1)
     reply_tokens: int = Field(default=1024, ge=1)
+    local_share: float = Field(default=0.25, gt=0, le=1)
+    redis_retry_s: float = Field(default=5.0, gt=0)
 
 
 class ReadinessSettings(BaseModel):

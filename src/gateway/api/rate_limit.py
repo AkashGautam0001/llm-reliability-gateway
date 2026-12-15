@@ -12,31 +12,27 @@ from typing import Annotated
 
 import tiktoken
 from fastapi import Depends, Request
-from redis.exceptions import RedisError
 
 from gateway.api.dependencies import PrincipalDep, SettingsDep
 from gateway.auth.principal import Principal
 from gateway.core.context import RateLimitState, current_request_context
 from gateway.core.errors import RateLimitedError
-from gateway.core.logging import get_logger
 from gateway.domain import ChatRequest
-from gateway.limits import Bucket, Decision, RateLimiter, TokenReservation, count_prompt_tokens
+from gateway.limits import Bucket, Decision, Limiter, TokenReservation, count_prompt_tokens
 from gateway.settings import RateLimitSettings
-
-log = get_logger("gateway.limits")
 
 
 def _state(decision: Decision) -> RateLimitState:
     return RateLimitState(decision.limit, decision.remaining, decision.reset_after_s)
 
 
-async def get_rate_limiter(request: Request) -> RateLimiter | None:
+async def get_rate_limiter(request: Request) -> Limiter | None:
     """The app's limiter, or None when rate limiting is turned off."""
-    limiter: RateLimiter | None = request.app.state.rate_limiter
+    limiter: Limiter | None = request.app.state.rate_limiter
     return limiter
 
 
-RateLimiterDep = Annotated[RateLimiter | None, Depends(get_rate_limiter)]
+RateLimiterDep = Annotated[Limiter | None, Depends(get_rate_limiter)]
 
 
 async def enforce_rate_limit(
@@ -46,13 +42,8 @@ async def enforce_rate_limit(
     if limiter is None:
         return
     rpm = principal.rpm_limit or settings.rate_limit.default_rpm
-    try:
-        decision = await limiter.acquire(Bucket.requests_per_minute(principal.key_id, rpm))
-    except RedisError as exc:
-        # Fail open: a Redis outage must not take every request down with it. Briefly
-        # over-admitting costs far less than refusing everyone.
-        log.warning("rate_limit_unavailable", error_type=type(exc).__name__)
-        return
+    # With Redis down, the limiter answers from this instance's memory instead.
+    decision = await limiter.acquire(Bucket.requests_per_minute(principal.key_id, rpm))
     # On the context, the middleware puts it in the response's headers: a 200's and a 429's.
     if (context := current_request_context()) is not None:
         context.request_limit = _state(decision)
@@ -69,10 +60,9 @@ async def reserve_tokens(
     """Reserve the request's tokens from the caller's per-minute bucket, or raise 429.
 
     The estimate is the prompt plus the most the reply may use (its ``max_tokens``).
-    Returns the reservation to settle, or None when there is nothing to settle (token
-    limits off, or Redis unreachable: fail open, as for requests per minute).
+    Returns the reservation to settle, or None when token limits are off.
     """
-    limiter: RateLimiter | None = http_request.app.state.rate_limiter
+    limiter: Limiter | None = http_request.app.state.rate_limiter
     settings: RateLimitSettings = http_request.app.state.settings.rate_limit
     if limiter is None or not settings.tpm_enabled:
         return None
@@ -81,13 +71,9 @@ async def reserve_tokens(
         request.max_tokens or settings.reply_tokens
     )
     tpm = settings.default_tpm
-    try:
-        decision, reservation = await limiter.reserve(
-            Bucket.tokens_per_minute(principal.key_id, tpm), estimate
-        )
-    except RedisError as exc:
-        log.warning("rate_limit_unavailable", error_type=type(exc).__name__)
-        return None
+    decision, reservation = await limiter.reserve(
+        Bucket.tokens_per_minute(principal.key_id, tpm), estimate
+    )
     if (context := current_request_context()) is not None:
         context.token_limit = _state(decision)
     if reservation is None:

@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-import socket
 import time
 from collections.abc import AsyncIterator
 
@@ -12,6 +11,7 @@ from fastapi import FastAPI
 from pydantic import SecretStr
 
 from gateway.settings import ReadinessSettings, RedisSettings, Settings
+from tests.fakes import closed_port
 
 TIMEOUT_S = 0.2
 
@@ -26,14 +26,6 @@ async def down() -> None:
 
 async def hung() -> None:
     await asyncio.sleep(3600)
-
-
-def closed_port() -> int:
-    """A local port nothing listens on: connecting to it is refused."""
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port: int = sock.getsockname()[1]
-    return port
 
 
 @pytest.fixture

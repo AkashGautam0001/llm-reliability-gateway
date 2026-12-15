@@ -1,7 +1,6 @@
 """Rate limiting without Redis: buckets, settings, wiring, and the fail-open policy."""
 
 import logging
-import socket
 import uuid
 from collections.abc import AsyncIterator
 
@@ -18,7 +17,7 @@ from gateway.limits.rate_limiter import TOKEN_BUCKET
 from gateway.main import create_app
 from gateway.settings import RateLimitSettings, RedisSettings, Settings
 from tests.conftest import skip_auth
-from tests.fakes import FakeProvider
+from tests.fakes import FakeProvider, closed_port
 
 CHAT = {"model": "fast", "messages": [{"role": "user", "content": "hi"}]}
 
@@ -85,24 +84,17 @@ async def test_a_key_rpm_below_one_is_refused_before_touching_the_database() -> 
 # --- wiring -----------------------------------------------------------------------------------
 
 
-def closed_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port: int = sock.getsockname()[1]
-    return port
-
-
 async def test_turned_off_there_is_no_limiter(app: FastAPI, client: httpx2.AsyncClient) -> None:
     assert app.state.rate_limiter is None
 
 
 @pytest.fixture
 async def redis_down_client() -> AsyncIterator[httpx2.AsyncClient]:
-    """The app with rate limiting on (1 request a minute) and Redis unreachable."""
+    """The app with rate limiting on (8 requests a minute) and Redis unreachable."""
     settings = Settings(
         _env_file=None,
         env="test",
-        rate_limit=RateLimitSettings(enabled=True, default_rpm=1),
+        rate_limit=RateLimitSettings(enabled=True, default_rpm=8, local_share=0.25),
         redis=RedisSettings(
             dsn=SecretStr(f"redis://127.0.0.1:{closed_port()}/0"), connect_timeout_s=0.1
         ),
@@ -117,20 +109,22 @@ async def redis_down_client() -> AsyncIterator[httpx2.AsyncClient]:
         yield client
 
 
-async def test_with_redis_down_requests_are_let_through_and_logged(
+async def test_with_redis_down_requests_are_limited_locally_at_a_stricter_rate(
     redis_down_client: httpx2.AsyncClient, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Fail open: a Redis outage must not refuse every request."""
+    """Neither fail open (no limit) nor closed (no service): this instance's share."""
     with caplog.at_level(logging.WARNING, logger="gateway.limits"):
         responses = [
             await redis_down_client.post("/v1/chat/completions", json=CHAT) for _ in range(3)
         ]
 
-    # With Redis up, an rpm of 1 would have refused the second and third.
-    assert [response.status_code for response in responses] == [200, 200, 200]
-    # Twice a request: its requests-per-minute check and its tokens-per-minute reservation.
-    assert caplog.text.count("rate_limit_unavailable") == 6
+    # A quarter of 8 a minute: 2 at once, then refused.
+    assert [response.status_code for response in responses] == [200, 200, 429]
+    assert responses[0].headers["x-ratelimit-limit"] == "2"
+    assert responses[2].headers["retry-after"] == "30"  # 2 a minute: one every 30 s
+    # The first request's two calls failed and opened the breaker; after that, Redis
+    # wasn't tried (or logged) again until the cooldown.
+    assert caplog.text.count("redis_degraded") == 2
+    assert caplog.text.count("redis_breaker_open") == 1
     # Refused on Linux, a connect timeout on Windows: either way, named by type.
     assert "ConnectionError" in caplog.text or "TimeoutError" in caplog.text
-    # Nothing was checked, so nothing is claimed about the key's limits.
-    assert not any(name.startswith("x-ratelimit") for name in responses[0].headers)

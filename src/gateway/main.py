@@ -18,7 +18,7 @@ from gateway.auth.store import SqlKeyStore
 from gateway.core.clock import SYSTEM_CLOCK
 from gateway.core.logging import configure_logging
 from gateway.db import create_db_engine, create_session_factory, ping_database
-from gateway.limits import RateLimiter
+from gateway.limits import DegradingRateLimiter, LocalRateLimiter, RateLimiter
 from gateway.limits.tokens import warm_up as warm_up_tokenizer
 from gateway.providers import Provider
 from gateway.providers.anthropic import AnthropicProvider
@@ -52,9 +52,20 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     redis_client = create_redis_client(settings.redis)
     app.state.redis = redis_client
     # None when turned off: the chat route then skips rate limiting altogether.
-    app.state.rate_limiter = RateLimiter(redis_client) if settings.rate_limit.enabled else None
-    # The tokenizer for tokens-per-minute estimates; None falls back to a heuristic.
+    # Redis first; per-instance memory at a stricter share while Redis is down.
     rate_limit = settings.rate_limit
+    app.state.rate_limiter = (
+        DegradingRateLimiter(
+            RateLimiter(redis_client),
+            LocalRateLimiter(clock=app.state.clock),
+            share=rate_limit.local_share,
+            cooldown_s=rate_limit.redis_retry_s,
+            clock=app.state.clock,
+        )
+        if rate_limit.enabled
+        else None
+    )
+    # The tokenizer for tokens-per-minute estimates; None falls back to a heuristic.
     tpm_on = rate_limit.enabled and rate_limit.tpm_enabled
     app.state.prompt_encoding = await warm_up_tokenizer() if tpm_on else None
     # What /readyz checks. Probes, not clients, so tests can swap in their own.

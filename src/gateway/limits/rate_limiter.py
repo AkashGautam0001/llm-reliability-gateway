@@ -11,10 +11,14 @@ they could.
 
 The same buckets meter tokens per minute: ``reserve`` takes an estimate before the call,
 and ``TokenReservation.settle`` corrects it to the provider's count afterwards.
+
+``Limiter`` is what the rest of the gateway sees. ``RateLimiter`` keeps the buckets in
+Redis; ``LocalRateLimiter`` (``limits/local.py``) in memory, for when Redis is down.
 """
 
 import asyncio
 import uuid
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from importlib.resources import files
 from typing import Final
@@ -73,20 +77,54 @@ class Decision:
     reset_after_s: float  # until the bucket is full again
 
 
-class RateLimiter:
+class Limiter(ABC):
+    """Token buckets: take tokens now, give some back (or take more) later."""
+
+    @abstractmethod
+    async def acquire(self, bucket: Bucket, cost: int = 1) -> Decision:
+        """Take ``cost`` tokens from ``bucket`` if it has them; say what happened."""
+
+    @abstractmethod
+    async def adjust(self, bucket: Bucket, delta: int) -> int:
+        """Give ``delta`` tokens back to ``bucket`` (or take them, if negative), up to its
+        capacity. Returns the tokens it now holds; negative while it is in debt."""
+
+    async def reserve(
+        self, bucket: Bucket, tokens: int
+    ) -> "tuple[Decision, TokenReservation | None]":
+        """Take an estimated ``tokens`` from ``bucket`` before a call; settle it after.
+
+        Returns the decision and, if allowed, the reservation to settle. A request
+        bigger than the whole bucket reserves the whole bucket: it waits for a full one,
+        then the settlement charges the rest as debt. Refusing it would refuse it
+        forever, whatever the key's real usage.
+        """
+        cost = max(1, min(tokens, bucket.capacity))
+        decision = await self.acquire(bucket, cost)
+        if not decision.allowed:
+            return decision, None
+        return decision, TokenReservation(self, bucket, cost)
+
+
+def check_cost(bucket: Bucket, cost: int) -> None:
+    if not 1 <= cost <= bucket.capacity:
+        # Never true for any wait: the bucket can't ever hold that many tokens.
+        msg = f"cost must be between 1 and the bucket's capacity ({bucket.capacity})"
+        raise ValueError(msg)
+
+
+class RateLimiter(Limiter):
+    """The buckets in Redis, shared by every gateway instance.
+
+    Raises ``redis.exceptions.RedisError`` if Redis can't be reached: what to do then
+    (allow, refuse, limit locally) is the caller's policy, not this limiter's.
+    """
+
     def __init__(self, client: Redis) -> None:
         self._client = client
 
     async def acquire(self, bucket: Bucket, cost: int = 1) -> Decision:
-        """Take ``cost`` tokens from ``bucket`` if it has them; say what happened.
-
-        Raises ``redis.exceptions.RedisError`` if Redis can't be reached: what to do
-        then (allow, refuse, limit locally) is the caller's policy, not the limiter's.
-        """
-        if not 1 <= cost <= bucket.capacity:
-            # Never true for any wait: the bucket can't ever hold that many tokens.
-            msg = f"cost must be between 1 and the bucket's capacity ({bucket.capacity})"
-            raise ValueError(msg)
+        check_cost(bucket, cost)
         reply = await TOKEN_BUCKET(
             self._client,
             keys=[bucket.key],
@@ -106,27 +144,7 @@ class RateLimiter:
             reset_after_s=reset_ms / 1000,
         )
 
-    async def reserve(
-        self, bucket: Bucket, tokens: int
-    ) -> "tuple[Decision, TokenReservation | None]":
-        """Take an estimated ``tokens`` from ``bucket`` before a call; settle it after.
-
-        Returns the decision and, if allowed, the reservation to settle. A request
-        bigger than the whole bucket reserves the whole bucket: it waits for a full one,
-        then the settlement charges the rest as debt. Refusing it would refuse it
-        forever, whatever the key's real usage.
-
-        Raises ``RedisError`` like ``acquire``.
-        """
-        cost = max(1, min(tokens, bucket.capacity))
-        decision = await self.acquire(bucket, cost)
-        if not decision.allowed:
-            return decision, None
-        return decision, TokenReservation(self, bucket, cost)
-
     async def adjust(self, bucket: Bucket, delta: int) -> int:
-        """Give ``delta`` tokens back to ``bucket`` (or take them, if negative), up to its
-        capacity. Returns the tokens it now holds; negative while it is in debt."""
         reply = await TOKEN_ADJUST(
             self._client, keys=[bucket.key], args=[bucket.capacity, bucket.refill_per_s, delta]
         )
@@ -148,9 +166,12 @@ class TokenReservation:
     reply's ``max_tokens``); after it, the provider's count. ``settle`` gives back what
     was reserved and not used, or takes the overrun, so that over time the bucket is
     charged exactly what the key used.
+
+    ``limiter`` is the one that granted it: a reservation taken locally while Redis was
+    down is settled locally, even if Redis is back by then.
     """
 
-    def __init__(self, limiter: RateLimiter, bucket: Bucket, reserved: int) -> None:
+    def __init__(self, limiter: Limiter, bucket: Bucket, reserved: int) -> None:
         self.limiter = limiter
         self.bucket = bucket
         self.reserved = reserved

@@ -1,6 +1,7 @@
 """Test doubles shared across test modules (importable as ``tests.fakes``)."""
 
 import asyncio
+import socket
 import uuid
 from collections.abc import AsyncIterator
 from datetime import datetime
@@ -160,3 +161,11 @@ class FakeKeyStore:
         if self.touch_error is not None:
             raise self.touch_error
         self.touches.append((key_id, at))
+
+
+def closed_port() -> int:
+    """A local port nothing listens on: connecting to it is refused."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port: int = sock.getsockname()[1]
+    return port
