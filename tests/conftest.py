@@ -49,6 +49,10 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     for name in list(os.environ):
         if name.startswith("GATEWAY_"):
             monkeypatch.delenv(name)
+    # Rate limiting is off unless a test turns it on (tests/redis/ do). It needs Redis,
+    # and buckets shared between tests, or kept across runs in a developer's own Redis,
+    # would make tests depend on each other.
+    monkeypatch.setenv("GATEWAY_RATE_LIMIT__ENABLED", "false")
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()

@@ -303,3 +303,13 @@ async def test_the_principal_carries_the_key_scopes(
     principal = await auth.authenticate(plain)
 
     assert principal.scopes == Scopes(aliases=frozenset({"fast"}), admin=True)
+
+
+async def test_the_principal_carries_the_key_rate_limit(
+    auth: Authenticator, store: FakeKeyStore
+) -> None:
+    limited, _ = store.issue(PEPPER, rpm_limit=30)
+    default, _ = store.issue(PEPPER)
+
+    assert (await auth.authenticate(limited)).rpm_limit == 30
+    assert (await auth.authenticate(default)).rpm_limit is None

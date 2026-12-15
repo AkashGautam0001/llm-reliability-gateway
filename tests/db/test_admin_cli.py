@@ -162,6 +162,42 @@ def test_the_issued_key_authenticates_with_its_scopes(database: str, acme: uuid.
     assert principal.scopes == Scopes(aliases=frozenset({"fast"}), admin=True)
 
 
+def test_a_key_can_have_its_own_rate_limit(database: str, acme: uuid.UUID) -> None:
+    plain = create_key("--all-aliases", "--rpm", "120")
+
+    assert authenticate(database, plain).rpm_limit == 120
+    [(_, _, _, _, details)] = audit(database)[1:]
+    assert details["rpm_limit"] == 120
+    out = runner.invoke(cli.app, ["keys", "list"]).stdout
+    assert out.splitlines()[1].split()[6] == "120"
+
+
+def test_without_rpm_a_key_uses_the_gateway_default(database: str, acme: uuid.UUID) -> None:
+    plain = create_key("--all-aliases")
+
+    assert authenticate(database, plain).rpm_limit is None
+    assert sql(database, "SELECT rpm_limit FROM api_keys") == [(None,)]
+
+
+def test_rpm_must_be_positive(database: str, acme: uuid.UUID) -> None:
+    code, _, err = gateway("keys", "create", "--tenant", "acme", "--name", "ci", "--rpm", "0")
+
+    assert code != 0
+    assert "--rpm" in err
+
+
+def test_the_database_refuses_a_nonpositive_rpm(database: str, acme: uuid.UUID) -> None:
+    with pytest.raises(Exception, match="ck_api_keys_rpm_limit_positive"):
+        sql(
+            database,
+            "INSERT INTO api_keys (id, tenant_id, name, prefix, key_hash, rpm_limit) "
+            "VALUES (:id, :tenant, 'k', 'p', :hash, 0)",
+            id=uuid.uuid4(),
+            tenant=acme,
+            hash=bytes(32),
+        )
+
+
 def test_create_is_audited(database: str, acme: uuid.UUID) -> None:
     plain = create_key("--all-aliases", "--expires-in-days", "30")
 
@@ -174,6 +210,7 @@ def test_create_is_audited(database: str, acme: uuid.UUID) -> None:
         "aliases": ["*"],
         "admin": False,
         "expires_at": expires_at.isoformat(),
+        "rpm_limit": None,
     }
     assert timedelta(days=29, hours=23) < expires_at - datetime.now(UTC) <= timedelta(days=30)
 
@@ -269,11 +306,11 @@ def test_list_shows_metadata_and_never_a_secret(database: str, acme: uuid.UUID) 
     assert result.exit_code == 0
     header, *rows = result.stdout.splitlines()
     assert header.split() == [
-        "PREFIX", "TENANT", "NAME", "STATUS", "ALIASES", "ADMIN", "EXPIRES", "LAST", "USED"
+        "PREFIX", "TENANT", "NAME", "STATUS", "ALIASES", "ADMIN", "RPM", "EXPIRES", "LAST", "USED"
     ]  # fmt: skip
     by_prefix = {row.split()[0]: row.split() for row in rows}
-    assert by_prefix[active.prefix][1:6] == ["acme", "ci", "active", "fast", "no"]
-    assert by_prefix[revoked.prefix][1:6] == ["acme", "ci", "revoked", "*", "yes"]
+    assert by_prefix[active.prefix][1:7] == ["acme", "ci", "active", "fast", "no", "default"]
+    assert by_prefix[revoked.prefix][1:7] == ["acme", "ci", "revoked", "*", "yes", "default"]
     for key in (active, revoked):
         assert key.secret not in result.stdout
 

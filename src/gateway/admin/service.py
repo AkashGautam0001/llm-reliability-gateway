@@ -41,6 +41,7 @@ class IssuedKey:
     aliases: frozenset[str]
     admin: bool
     expires_at: datetime | None
+    rpm_limit: int | None = None
 
     @property
     def plaintext(self) -> str:
@@ -60,6 +61,7 @@ class KeyInfo:
     expires_at: datetime | None
     revoked_at: datetime | None
     last_used_at: datetime | None
+    rpm_limit: int | None = None
 
     def status(self, now: datetime) -> str:
         if self.revoked_at is not None and self.revoked_at <= now:
@@ -147,6 +149,7 @@ async def create_key(
     all_aliases: bool = False,
     admin: bool = False,
     expires_at: datetime | None = None,
+    rpm_limit: int | None = None,
     env: Environment,
     pepper: SecretStr,
     actor: str,
@@ -156,6 +159,9 @@ async def create_key(
     scopes = _aliases(aliases, all_aliases=all_aliases)
     if not scopes and not admin:
         msg = "the key would be allowed nothing: grant --alias, --all-aliases or --admin"
+        raise AdminError(msg)
+    if rpm_limit is not None and rpm_limit < 1:
+        msg = "the requests-per-minute limit must be at least 1"
         raise AdminError(msg)
     tenant = await _tenant(session, tenant_name)
 
@@ -169,6 +175,7 @@ async def create_key(
             aliases=sorted(scopes),
             is_admin=admin,
             expires_at=expires_at,
+            rpm_limit=rpm_limit,
         )
         try:
             # A savepoint: a prefix collision undoes only this insert.
@@ -193,6 +200,7 @@ async def create_key(
             "aliases": sorted(scopes),
             "admin": admin,
             "expires_at": None if expires_at is None else expires_at.isoformat(),
+            "rpm_limit": rpm_limit,
         },
     )
     await session.commit()
@@ -203,6 +211,7 @@ async def create_key(
         aliases=scopes,
         admin=admin,
         expires_at=expires_at,
+        rpm_limit=rpm_limit,
     )
 
 
@@ -253,6 +262,7 @@ async def list_keys(session: AsyncSession, *, tenant_name: str | None = None) ->
             expires_at=key.expires_at,
             revoked_at=key.revoked_at,
             last_used_at=key.last_used_at,
+            rpm_limit=key.rpm_limit,
         )
         for key, tenant in rows
     ]

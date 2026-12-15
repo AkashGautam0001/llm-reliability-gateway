@@ -2,7 +2,7 @@
 
 import time
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response, StreamingResponse
 
 from gateway.api.convert import to_chat_completion, to_domain
@@ -14,6 +14,7 @@ from gateway.api.dependencies import (
     RouterDep,
 )
 from gateway.api.limits import LimitedChatRequest
+from gateway.api.rate_limit import enforce_rate_limit
 from gateway.api.streaming import (
     CLIENT_CLOSED_REQUEST,
     MEDIA_TYPE,
@@ -35,6 +36,8 @@ router = APIRouter(tags=["chat"])
     # Response (the stream) is sent as it is; the model applies to the JSON answer.
     response_model=ChatCompletion,
     responses={200: {"content": {MEDIA_TYPE: {}}}},
+    # After authentication (router-level), before the body is acted on.
+    dependencies=[Depends(enforce_rate_limit)],
 )
 async def create_chat_completion(
     http_request: Request,

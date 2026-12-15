@@ -98,6 +98,7 @@ class Authenticator:
             key_id=row.key_id,
             key_prefix=row.prefix,
             scopes=Scopes(aliases=row.aliases, admin=row.is_admin),
+            rpm_limit=row.rpm_limit,
         )
 
     def _record_use(self, key_id: uuid.UUID, at: datetime) -> None:

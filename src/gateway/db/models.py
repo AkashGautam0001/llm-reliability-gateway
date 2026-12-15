@@ -10,7 +10,7 @@ relationship raises instead of quietly running a query, so lookups are explicit 
 import uuid
 from datetime import datetime
 
-from sqlalchemy import ForeignKey, LargeBinary, String, func, text
+from sqlalchemy import CheckConstraint, ForeignKey, LargeBinary, String, func, text
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -36,6 +36,7 @@ class ApiKey(Base):
     """
 
     __tablename__ = "api_keys"
+    __table_args__ = (CheckConstraint("rpm_limit > 0", name="rpm_limit_positive"),)
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     tenant_id: Mapped[uuid.UUID] = mapped_column(
@@ -55,6 +56,9 @@ class ApiKey(Base):
         ARRAY(String(64)), default=list, server_default=text("'{}'")
     )
     is_admin: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
+    # Requests per minute. NULL: the gateway's configured default, so changing that
+    # default moves every key that has no limit of its own.
+    rpm_limit: Mapped[int | None]
 
     def __repr__(self) -> str:
         # Never the hash: reprs end up in logs and tracebacks.

@@ -131,6 +131,7 @@ class FakeKeyStore:
         revoked_at: datetime | None = None,
         aliases: frozenset[str] = frozenset({ALL_ALIASES}),
         is_admin: bool = False,
+        rpm_limit: int | None = None,
     ) -> tuple[str, StoredKey]:
         """Create a key the way the CLI will: return the plain key and the stored row."""
         key = generate_api_key(env)
@@ -144,6 +145,7 @@ class FakeKeyStore:
             revoked_at=revoked_at,
             aliases=aliases,
             is_admin=is_admin,
+            rpm_limit=rpm_limit,
         )
         self.rows[key.prefix] = row
         return key.plaintext(), row

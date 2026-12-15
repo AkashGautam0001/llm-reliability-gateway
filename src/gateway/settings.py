@@ -147,6 +147,17 @@ class RedisSettings(BaseModel):
         return self
 
 
+class RateLimitSettings(BaseModel):
+    """Per-key request rate limits, shared by every instance through Redis.
+
+    A key allows ``rpm`` requests at once, then refills at ``rpm`` per minute. Its own
+    limit (``gateway keys create --rpm``) wins; ``default_rpm`` is for keys without one.
+    """
+
+    enabled: bool = True
+    default_rpm: int = Field(default=600, ge=1)
+
+
 class ReadinessSettings(BaseModel):
     """The ``/readyz`` probe: each dependency check must answer within ``timeout_s``.
 
@@ -211,6 +222,7 @@ class Settings(BaseSettings):
     database: DatabaseSettings = DatabaseSettings()
     redis: RedisSettings = RedisSettings()
     readiness: ReadinessSettings = ReadinessSettings()
+    rate_limit: RateLimitSettings = RateLimitSettings()
     auth: AuthSettings = AuthSettings()
 
     @model_validator(mode="after")

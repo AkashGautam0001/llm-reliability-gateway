@@ -54,13 +54,19 @@ The `gateway` command (installed with the package, and present in the image) man
 
 ```bash
 gateway tenants create acme
-gateway keys create --tenant acme --name web-app --alias fast --alias smart   # or --all-aliases; --admin; --expires-in-days 90
+gateway keys create --tenant acme --name web-app --alias fast --alias smart   # or --all-aliases; --admin; --expires-in-days 90; --rpm 120
 gateway keys list [--tenant acme]
 gateway keys revoke 3f9a1c0b7d2e
 docker compose exec gateway gateway keys list                                   # the same, inside compose
 ```
 
 `keys create` prints the new key to stdout, once. Only its HMAC is stored, so a lost key can't be recovered, only replaced. Messages go to stderr, so `KEY=$(gateway keys create ...)` captures just the key. A key must be granted something (an alias, `--all-aliases` or `--admin`). Every create and revoke is written to the `audit_log` table in the same transaction, with the acting user (`--actor`, by default `cli:<your user name>`).
+
+### Rate limits
+
+Each key may make a number of chat requests per minute: its own `--rpm`, or `GATEWAY_RATE_LIMIT__DEFAULT_RPM` (600) if it has none. A key can send its whole minute's allowance at once, then refills evenly (a token bucket). Past that, the answer is `429 rate_limited` with `Retry-After` in seconds, before anything is sent upstream. The OpenAI SDKs wait and retry on their own.
+
+The buckets live in Redis and are updated by one Lua script, so every gateway instance shares them and two instances can never both take the last request. Time comes from Redis's clock, not the instances', so their clock skew doesn't matter. If Redis can't be reached, requests are let through (and logged as `rate_limit_unavailable`): a Redis outage shouldn't refuse every request. `GATEWAY_RATE_LIMIT__ENABLED=false` turns rate limiting off.
 
 With `"stream": true` the answer comes as Server-Sent Events (`text/event-stream`), chunk by chunk, ending with `data: [DONE]`, as OpenAI sends it. Usage is included only when you ask with `stream_options: {"include_usage": true}`. If the provider fails before the first chunk, you get a normal JSON error with the right status. If it fails mid-stream, you get a final `data: {"error": ...}` event and no `[DONE]` (the OpenAI SDKs raise on it). If your client disconnects, the gateway stops reading from the provider. Behind nginx, the gateway's `X-Accel-Buffering: no` header stops nginx from buffering the stream.
 

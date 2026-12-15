@@ -1,7 +1,7 @@
 """``gateway``: the admin command line. Tenants and keys, without an admin HTTP API.
 
     gateway tenants create acme
-    gateway keys create --tenant acme --name ci --alias fast
+    gateway keys create --tenant acme --name ci --alias fast --rpm 120
     gateway keys list --tenant acme
     gateway keys revoke 3f9a1c0b7d2e
 
@@ -114,6 +114,10 @@ def create_key(
     expires_in_days: Annotated[
         int | None, typer.Option(min=1, help="Expire the key after this many days.")
     ] = None,
+    rpm: Annotated[
+        int | None,
+        typer.Option(min=1, help="Requests per minute for this key. Default: the gateway's."),
+    ] = None,
 ) -> None:
     """Issue a key. It is printed once, to stdout, and never stored."""
     if alias and all_aliases:
@@ -131,6 +135,7 @@ def create_key(
             all_aliases=all_aliases,
             admin=admin,
             expires_at=expires_at,
+            rpm_limit=rpm,
             env=settings.env,
             pepper=settings.auth.key_pepper,
             actor=actor,
@@ -138,9 +143,11 @@ def create_key(
     )
     scopes = ", ".join(sorted(issued.aliases)) or "none"
     expiry = "never" if issued.expires_at is None else issued.expires_at.isoformat()
+    rpm_text = "default" if issued.rpm_limit is None else str(issued.rpm_limit)
     typer.echo(
         f"Created key {issued.key} for tenant {issued.tenant_name!r} "
-        f"(aliases: {scopes}; admin: {'yes' if issued.admin else 'no'}; expires: {expiry}).",
+        f"(aliases: {scopes}; admin: {'yes' if issued.admin else 'no'}; "
+        f"rpm: {rpm_text}; expires: {expiry}).",
         err=True,
     )
     typer.echo("Store it now: it is shown only this once and can't be recovered.", err=True)
@@ -173,7 +180,9 @@ def list_keys(
         typer.echo("No keys.", err=True)
         return
     now = datetime.now(UTC)
-    header = ("PREFIX", "TENANT", "NAME", "STATUS", "ALIASES", "ADMIN", "EXPIRES", "LAST USED")
+    header = (
+        "PREFIX", "TENANT", "NAME", "STATUS", "ALIASES", "ADMIN", "RPM", "EXPIRES", "LAST USED"
+    )  # fmt: skip
     rows = [
         (
             k.prefix,
@@ -182,6 +191,7 @@ def list_keys(
             k.status(now),
             ",".join(k.aliases) or "-",
             "yes" if k.admin else "no",
+            "default" if k.rpm_limit is None else str(k.rpm_limit),
             _when(k.expires_at),
             _when(k.last_used_at),
         )

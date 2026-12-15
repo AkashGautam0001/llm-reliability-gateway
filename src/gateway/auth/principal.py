@@ -54,3 +54,5 @@ class Principal:
     key_id: uuid.UUID
     key_prefix: str  # public: safe for logs, unlike the key itself
     scopes: Scopes = Scopes()
+    # This key's requests per minute; None means the gateway's configured default.
+    rpm_limit: int | None = None
