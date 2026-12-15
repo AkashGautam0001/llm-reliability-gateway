@@ -132,3 +132,5 @@ async def test_with_redis_down_requests_are_let_through_and_logged(
     assert caplog.text.count("rate_limit_unavailable") == 6
     # Refused on Linux, a connect timeout on Windows: either way, named by type.
     assert "ConnectionError" in caplog.text or "TimeoutError" in caplog.text
+    # Nothing was checked, so nothing is claimed about the key's limits.
+    assert not any(name.startswith("x-ratelimit") for name in responses[0].headers)

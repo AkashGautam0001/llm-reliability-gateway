@@ -138,7 +138,7 @@ class RateLimiter:
 
 # Settlements still running after the request that started them was cancelled. Held here
 # so they aren't garbage-collected mid-flight (the event loop keeps only weak references).
-_settling: set[asyncio.Task[None]] = set()
+_settling: set[asyncio.Task[int | None]] = set()
 
 
 class TokenReservation:
@@ -159,11 +159,14 @@ class TokenReservation:
     def __repr__(self) -> str:
         return f"TokenReservation({self.bucket.key!r}, reserved={self.reserved})"
 
-    async def settle(self, used: int) -> None:
+    async def settle(self, used: int) -> int | None:
         """Charge ``used`` tokens in place of the reservation. Only the first call counts.
 
         ``used=0`` releases the reservation entirely: a call that failed before the
         provider generated anything.
+
+        Returns the tokens the bucket holds afterwards, or None if that isn't known (an
+        exact estimate, needing no round-trip; a second call; Redis refusing).
 
         Never raises for Redis: an unsettled reservation over-charges the key only until
         the bucket refills, which costs less than failing a request that has already
@@ -171,19 +174,19 @@ class TokenReservation:
         client left) still has its tokens squared.
         """
         if self.settled:
-            return
+            return None
         self.settled = True
         delta = self.reserved - used
         if delta == 0:
-            return
+            return None
         task = asyncio.create_task(self._adjust(delta))
         _settling.add(task)
         task.add_done_callback(_settling.discard)
-        await asyncio.shield(task)
+        return await asyncio.shield(task)
 
-    async def _adjust(self, delta: int) -> None:
+    async def _adjust(self, delta: int) -> int | None:
         try:
-            await self.limiter.adjust(self.bucket, delta)
+            return await self.limiter.adjust(self.bucket, delta)
         except RedisError as exc:
             log.warning(
                 "token_settle_failed",
@@ -191,3 +194,4 @@ class TokenReservation:
                 delta=delta,
                 error_type=type(exc).__name__,
             )
+            return None

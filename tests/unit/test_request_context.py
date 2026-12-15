@@ -8,7 +8,7 @@ import pytest
 from fastapi import FastAPI
 
 from gateway.api.middleware import RequestContextMiddleware
-from gateway.core.context import AttemptRecord, RequestContext, get_request_id
+from gateway.core.context import AttemptRecord, RateLimitState, RequestContext, get_request_id
 from gateway.core.logging import REDACTED, get_logger
 from gateway.main import create_app
 from gateway.settings import Settings
@@ -173,3 +173,29 @@ def test_a_skipped_first_choice_makes_the_next_attempt_a_fallback() -> None:
     context.record_attempt("backup", "m")
 
     assert (context.attempts, context.fallback_used) == (1, True)
+
+
+# --- rate-limit headers -----------------------------------------------------------------------
+
+
+def test_without_rate_limit_state_there_are_no_rate_limit_headers() -> None:
+    headers = RequestContext(request_id="r").response_headers()
+
+    assert not any(name.startswith("x-ratelimit") for name in headers)
+
+
+def test_rate_limit_headers_for_requests_and_tokens() -> None:
+    context = RequestContext(
+        request_id="r",
+        request_limit=RateLimitState(limit=60, remaining=59, reset_after_s=1.0),
+        token_limit=RateLimitState(limit=1000, remaining=-150, reset_after_s=69.2),
+    )
+
+    headers = context.response_headers()
+
+    assert headers["x-ratelimit-limit"] == "60"
+    assert headers["x-ratelimit-remaining"] == "59"
+    assert headers["x-ratelimit-reset"] == "1"
+    assert headers["x-ratelimit-limit-tokens"] == "1000"
+    assert headers["x-ratelimit-remaining-tokens"] == "0"  # in debt: none left, not negative
+    assert headers["x-ratelimit-reset-tokens"] == "70"  # rounded up, never early

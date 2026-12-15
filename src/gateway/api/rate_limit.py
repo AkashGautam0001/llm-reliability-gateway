@@ -16,13 +16,18 @@ from redis.exceptions import RedisError
 
 from gateway.api.dependencies import PrincipalDep, SettingsDep
 from gateway.auth.principal import Principal
+from gateway.core.context import RateLimitState, current_request_context
 from gateway.core.errors import RateLimitedError
 from gateway.core.logging import get_logger
 from gateway.domain import ChatRequest
-from gateway.limits import Bucket, RateLimiter, TokenReservation, count_prompt_tokens
+from gateway.limits import Bucket, Decision, RateLimiter, TokenReservation, count_prompt_tokens
 from gateway.settings import RateLimitSettings
 
 log = get_logger("gateway.limits")
+
+
+def _state(decision: Decision) -> RateLimitState:
+    return RateLimitState(decision.limit, decision.remaining, decision.reset_after_s)
 
 
 async def get_rate_limiter(request: Request) -> RateLimiter | None:
@@ -48,6 +53,9 @@ async def enforce_rate_limit(
         # over-admitting costs far less than refusing everyone.
         log.warning("rate_limit_unavailable", error_type=type(exc).__name__)
         return
+    # On the context, the middleware puts it in the response's headers: a 200's and a 429's.
+    if (context := current_request_context()) is not None:
+        context.request_limit = _state(decision)
     if not decision.allowed:
         raise RateLimitedError(
             f"Rate limit reached: {rpm} requests per minute for this API key.",
@@ -80,6 +88,8 @@ async def reserve_tokens(
     except RedisError as exc:
         log.warning("rate_limit_unavailable", error_type=type(exc).__name__)
         return None
+    if (context := current_request_context()) is not None:
+        context.token_limit = _state(decision)
     if reservation is None:
         raise RateLimitedError(
             f"Rate limit reached: {tpm} tokens per minute for this API key.",
@@ -89,6 +99,18 @@ async def reserve_tokens(
 
 
 async def settle_tokens(reservation: TokenReservation | None, used: int) -> None:
-    """Square a reservation with the tokens actually used; 0 releases it whole."""
-    if reservation is not None:
-        await reservation.settle(used)
+    """Square a reservation with the tokens actually used; 0 releases it whole.
+
+    Headers not yet sent (a non-streamed answer) then report the bucket after the
+    refund, not after the estimate.
+    """
+    if reservation is None:
+        return
+    tokens = await reservation.settle(used)
+    context = current_request_context()
+    if tokens is None or context is None or context.token_limit is None:
+        return
+    bucket = reservation.bucket
+    context.token_limit = RateLimitState(
+        bucket.capacity, tokens, (bucket.capacity - tokens) / bucket.refill_per_s
+    )

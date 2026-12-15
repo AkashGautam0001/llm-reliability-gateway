@@ -6,6 +6,7 @@ and record what happened; the middleware turns it into response headers and the
 access-log line when the response starts.
 """
 
+import math
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 
@@ -18,6 +19,27 @@ PROVIDER_HEADER = "x-gateway-provider"
 MODEL_HEADER = "x-gateway-model"
 ATTEMPTS_HEADER = "x-attempts"
 FALLBACK_HEADER = "x-fallback-used"
+# Where a key stands against its limits. The plain names are for requests per minute;
+# the ``-tokens`` ones for tokens per minute. Reset is whole seconds until full again.
+RATE_LIMIT_HEADERS = ("x-ratelimit-limit", "x-ratelimit-remaining", "x-ratelimit-reset")
+
+
+@dataclass(frozen=True, slots=True)
+class RateLimitState:
+    """A bucket as one request left it: its size, what is left, and until it is full."""
+
+    limit: int
+    remaining: int
+    reset_after_s: float
+
+    def headers(self, suffix: str = "") -> dict[str, str]:
+        limit, remaining, reset = (name + suffix for name in RATE_LIMIT_HEADERS)
+        return {
+            limit: str(self.limit),
+            remaining: str(max(0, self.remaining)),
+            # Rounded up, like Retry-After: a client that waits this long finds it full.
+            reset: str(max(0, math.ceil(self.reset_after_s))),
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,6 +114,10 @@ class RequestContext:
     deadline: Deadline | None = None
     # Every upstream attempt in order, appended by the executor as each one ends.
     attempt_log: list[AttemptRecord] = field(default_factory=list)
+    # The caller's rate-limit buckets after this request; None when not checked (limits
+    # off, Redis unreachable, or the request never got that far).
+    request_limit: RateLimitState | None = None
+    token_limit: RateLimitState | None = None
     _first_candidate: tuple[str, str] | None = field(default=None, repr=False)
 
     def record_attempt(self, provider: str, model: str) -> None:
@@ -130,6 +156,10 @@ class RequestContext:
             headers[PROVIDER_HEADER] = self.provider
         if self.model is not None:
             headers[MODEL_HEADER] = self.model
+        if self.request_limit is not None:
+            headers |= self.request_limit.headers()
+        if self.token_limit is not None:
+            headers |= self.token_limit.headers("-tokens")
         return headers
 
     def log_fields(self) -> dict[str, LogValue]:
