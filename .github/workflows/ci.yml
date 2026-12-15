@@ -78,6 +78,9 @@ jobs:
       - name: Gateway answers on its published port
         run: curl --fail --silent --show-error http://localhost:8000/healthz
 
+      - name: Gateway is ready (reaches PostgreSQL and Redis)
+        run: curl --fail --silent --show-error http://localhost:8000/readyz
+
       - name: Gateway reaches both mocks over the compose network
         run: |
           for host in mock-a mock-b; do

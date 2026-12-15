@@ -19,7 +19,10 @@ cp .env.example .env    # optional: every setting has a default
 ```bash
 uv run python -m gateway                 # host and port from settings (default 127.0.0.1:8000)
 curl http://127.0.0.1:8000/healthz       # {"status":"ok"}
+curl http://127.0.0.1:8000/readyz        # {"status":"ready","checks":{"postgres":"ok","redis":"ok"}}
 ```
+
+`/healthz` is liveness: it only says the process is up, so an orchestrator never restarts a gateway because Redis is down. `/readyz` is readiness: it pings PostgreSQL and Redis concurrently (each within `GATEWAY_READINESS__TIMEOUT_S`) and returns 503 naming the dependency that failed, so a load balancer stops sending traffic until it recovers. Neither needs an API key, and neither is ever shed under load.
 
 Interactive API docs are at `/docs` (disabled when `GATEWAY_ENV=prod`).
 
@@ -82,7 +85,7 @@ Error responses have the body `{"error": {"type", "code", "message", "request_id
 
 ```bash
 docker compose up --build --wait     # gateway :8000, mock-a :9101, mock-b :9102, postgres :5432, redis :6379
-curl http://127.0.0.1:8000/healthz
+curl http://127.0.0.1:8000/readyz
 MOCK_A_SCENARIO=primary_down docker compose up --wait   # start mock-a broken
 docker compose down
 ```
@@ -153,7 +156,7 @@ uv run alembic downgrade -1                                       # undo the las
 
 Both read the database URL from the gateway's settings (`GATEWAY_DATABASE__DSN` or `.env`). A test fails if a model changes without a migration.
 
-The database tests (`tests/db/`) start a throwaway PostgreSQL with Testcontainers, so they need Docker running. Without it they are skipped locally; in CI they fail instead.
+The database and Redis tests (`tests/db/`, `tests/redis/`) start a throwaway PostgreSQL or Redis with Testcontainers, so they need Docker running. Without it they are skipped locally; in CI they fail instead.
 
 ### Provider tests
 

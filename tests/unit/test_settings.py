@@ -141,6 +141,45 @@ def test_datastore_dsns_default_to_local_compose() -> None:
     assert settings.redis.dsn.get_secret_value() == "redis://127.0.0.1:6379/0"
 
 
+def test_redis_fails_fast_by_default() -> None:
+    redis = load().redis
+
+    assert redis.socket_timeout_s <= 1
+    assert redis.connect_timeout_s <= 1
+    assert redis.pool_timeout_s <= 1
+
+
+def test_redis_pool_and_readiness_come_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GATEWAY_REDIS__MAX_CONNECTIONS", "20")
+    monkeypatch.setenv("GATEWAY_REDIS__SOCKET_TIMEOUT_S", "0.2")
+    monkeypatch.setenv("GATEWAY_READINESS__TIMEOUT_S", "1.5")
+
+    settings = load()
+
+    assert settings.redis.max_connections == 20
+    assert settings.redis.socket_timeout_s == 0.2
+    assert settings.readiness.timeout_s == 1.5
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("GATEWAY_REDIS__MAX_CONNECTIONS", "0"),
+        ("GATEWAY_REDIS__SOCKET_TIMEOUT_S", "0"),
+        ("GATEWAY_READINESS__TIMEOUT_S", "-1"),
+    ],
+)
+def test_redis_and_readiness_reject_nonsense(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    monkeypatch.setenv(name, value)
+
+    with pytest.raises(ValidationError):
+        load()
+
+
 def test_datastore_dsns_are_secret(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GATEWAY_DATABASE__DSN", "postgresql+asyncpg://u:pg-planted@db/gw")
     monkeypatch.setenv("GATEWAY_REDIS__DSN", "rediss://:redis-planted@cache:6380/1")

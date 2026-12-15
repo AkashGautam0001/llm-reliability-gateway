@@ -95,6 +95,12 @@ async def test_healthz_needs_no_key(client: httpx2.AsyncClient) -> None:
     assert (await client.get("/healthz")).status_code == 200
 
 
+async def test_readyz_needs_no_key(app: FastAPI, client: httpx2.AsyncClient) -> None:
+    app.state.readiness_probes = {}  # no datastores here; only the missing key matters
+
+    assert (await client.get("/readyz")).status_code == 200
+
+
 # --- the header -------------------------------------------------------------------------------
 
 

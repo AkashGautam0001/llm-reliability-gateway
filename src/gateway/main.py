@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from functools import partial
 
 from fastapi import Depends, FastAPI
 
@@ -16,12 +17,13 @@ from gateway.auth.authenticator import Authenticator
 from gateway.auth.store import SqlKeyStore
 from gateway.core.clock import SYSTEM_CLOCK
 from gateway.core.logging import configure_logging
-from gateway.db import create_db_engine, create_session_factory
+from gateway.db import create_db_engine, create_session_factory, ping_database
 from gateway.providers import Provider
 from gateway.providers.anthropic import AnthropicProvider
 from gateway.providers.http import create_http_client
 from gateway.providers.mock import MockProvider
 from gateway.providers.openai import OpenAIProvider
+from gateway.redis import create_redis_client, ping_redis
 from gateway.resilience.admission import AdmissionLimiter
 from gateway.resilience.breaker import BreakerRegistry
 from gateway.resilience.bulkhead import Bulkheads
@@ -43,6 +45,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     db_engine = create_db_engine(settings.database)
     app.state.db_engine = db_engine
     app.state.db_sessions = create_session_factory(db_engine)
+    # The same for Redis: a lazy pool, so a Redis that is down shows up in /readyz
+    # rather than stopping the gateway from starting.
+    redis_client = create_redis_client(settings.redis)
+    app.state.redis = redis_client
+    # What /readyz checks. Probes, not clients, so tests can swap in their own.
+    app.state.readiness_probes = {
+        "postgres": partial(ping_database, db_engine),
+        "redis": partial(ping_redis, redis_client),
+    }
     authenticator = Authenticator(
         SqlKeyStore(app.state.db_sessions),
         settings.auth,
@@ -76,10 +87,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             app.state.bulkheads = Bulkheads(config.bulkhead)
             yield
     finally:
-        # Background last_used_at writes first: they need the pool closed just below.
-        await authenticator.aclose()
-        # Close every pooled connection, so Postgres isn't left with idle sessions.
-        await db_engine.dispose()
+        try:
+            # Background last_used_at writes first: they need the pool closed just below.
+            await authenticator.aclose()
+            # Close every pooled connection, so Postgres isn't left with idle sessions.
+            await db_engine.dispose()
+        finally:
+            # Redis last, and whatever failed above: the two pools are independent.
+            await redis_client.aclose()
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -103,7 +118,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.clock = SYSTEM_CLOCK  # tests override get_clock instead
     register_exception_handlers(app)
     app.include_router(health.router)
-    # Every /v1 route needs an API key; /healthz doesn't, so probes need no secret.
+    # Every /v1 route needs an API key; the health probes don't, so probes need no secret.
     authenticated = [Depends(authenticate)]
     app.include_router(chat.router, dependencies=authenticated)
     app.include_router(models.router, dependencies=authenticated)

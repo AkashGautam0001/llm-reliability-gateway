@@ -130,6 +130,14 @@ class RedisSettings(BaseModel):
     """Redis: rate limits, cache and the usage stream."""
 
     dsn: SecretStr = SecretStr("redis://127.0.0.1:6379/0")
+    # Connections kept in the pool, shared by every request.
+    max_connections: int = Field(default=100, ge=1)
+    # How long a request waits for a free connection before failing.
+    pool_timeout_s: float = Field(default=1.0, gt=0)
+    # Redis answers in well under a millisecond, and it sits on the hot path: a slow
+    # Redis must fail fast so the caller can degrade, not hold every request hostage.
+    connect_timeout_s: float = Field(default=1.0, gt=0)
+    socket_timeout_s: float = Field(default=0.5, gt=0)
 
     @model_validator(mode="after")
     def _redis_scheme(self) -> "RedisSettings":
@@ -137,6 +145,16 @@ class RedisSettings(BaseModel):
             msg = "redis.dsn must start with redis:// or rediss://"
             raise ValueError(msg)
         return self
+
+
+class ReadinessSettings(BaseModel):
+    """The ``/readyz`` probe: each dependency check must answer within ``timeout_s``.
+
+    Kept below the orchestrator's own probe timeout, so a hung dependency shows up
+    as a clear "failed" in the body rather than as a probe that timed out.
+    """
+
+    timeout_s: float = Field(default=2.0, gt=0)
 
 
 # Lets dev and tests run with no setup. Prod refuses to start with it.
@@ -192,6 +210,7 @@ class Settings(BaseSettings):
     mock: MockProviderSettings = MockProviderSettings()
     database: DatabaseSettings = DatabaseSettings()
     redis: RedisSettings = RedisSettings()
+    readiness: ReadinessSettings = ReadinessSettings()
     auth: AuthSettings = AuthSettings()
 
     @model_validator(mode="after")

@@ -77,12 +77,13 @@ async def test_at_capacity_a_request_gets_503_overloaded_with_retry_after() -> N
     assert middleware.limiter.in_flight == 1  # the refused request took nothing
 
 
-async def test_health_checks_are_never_shed() -> None:
+@pytest.mark.parametrize("path", ["/healthz", "/readyz"])
+async def test_health_checks_are_never_shed(path: str) -> None:
     middleware = shedding()
     await middleware.limiter.try_acquire()
     sent = Sent()
 
-    await middleware(http_scope("/healthz"), no_body, sent)
+    await middleware(http_scope(path), no_body, sent)
 
     assert sent.status == 200
 

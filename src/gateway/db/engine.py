@@ -4,6 +4,7 @@ Both are created once, in the app's lifespan. An engine per request would open a
 connection pool, and a TCP plus auth handshake, for every call.
 """
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -33,3 +34,9 @@ def create_session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSessi
     # expire_on_commit=False: after a commit, attributes stay readable. With the default,
     # reading one would trigger a lazy refresh, which async sessions can't do implicitly.
     return async_sessionmaker(engine, expire_on_commit=False)
+
+
+async def ping_database(engine: AsyncEngine) -> None:
+    """Raise unless Postgres answers a trivial query. The readiness probe for Postgres."""
+    async with engine.connect() as conn:
+        await conn.execute(text("SELECT 1"))
