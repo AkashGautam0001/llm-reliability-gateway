@@ -19,7 +19,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --no-install-project
 
 # Then our own package, installed as a normal (non-editable) wheel into the venv.
-COPY README.md ./
+# README and LICENSE are part of the package metadata (pyproject.toml names both).
+COPY README.md LICENSE ./
 COPY src ./src
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --no-editable
