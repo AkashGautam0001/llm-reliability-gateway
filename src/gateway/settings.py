@@ -148,14 +148,22 @@ class RedisSettings(BaseModel):
 
 
 class RateLimitSettings(BaseModel):
-    """Per-key request rate limits, shared by every instance through Redis.
+    """Per-key rate limits, shared by every instance through Redis.
 
     A key allows ``rpm`` requests at once, then refills at ``rpm`` per minute. Its own
     limit (``gateway keys create --rpm``) wins; ``default_rpm`` is for keys without one.
+
+    Tokens per minute work the same way, counted in model tokens: each request reserves
+    its prompt plus its ``max_tokens`` (``reply_tokens`` when it sets none), and the
+    reservation is settled to the provider's count afterwards. Every key gets
+    ``default_tpm``; ``tpm_enabled`` turns the token limit off on its own.
     """
 
     enabled: bool = True
     default_rpm: int = Field(default=600, ge=1)
+    tpm_enabled: bool = True
+    default_tpm: int = Field(default=200_000, ge=1)
+    reply_tokens: int = Field(default=1024, ge=1)
 
 
 class ReadinessSettings(BaseModel):

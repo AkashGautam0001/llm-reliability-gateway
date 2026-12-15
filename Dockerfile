@@ -25,6 +25,11 @@ COPY src ./src
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --no-editable
 
+# The tokenizer's BPE file (for tokens-per-minute estimates), fetched now so a running
+# gateway never downloads anything. The build fails if it can't be had.
+ENV TIKTOKEN_CACHE_DIR=/app/.tiktoken
+RUN /app/.venv/bin/python -c "from gateway.limits.tokens import load_encoding; assert load_encoding()"
+
 
 # ---- runtime: what every final image shares --------------------------------------------
 FROM python:3.12-slim AS runtime
@@ -55,7 +60,9 @@ CMD ["uvicorn", "mock_provider.app:app", "--host", "0.0.0.0", "--port", "9000"]
 FROM runtime AS gateway
 
 ENV GATEWAY_SERVER__HOST=0.0.0.0 \
-    GATEWAY_SERVER__PORT=8000
+    GATEWAY_SERVER__PORT=8000 \
+    TIKTOKEN_CACHE_DIR=/app/.tiktoken
+COPY --from=builder --chown=app:app /app/.tiktoken /app/.tiktoken
 # The routing config, read at startup (GATEWAY_ROUTING_CONFIG overrides the path;
 # mount a file over it to change routing without rebuilding the image).
 COPY --chown=app:app config ./config

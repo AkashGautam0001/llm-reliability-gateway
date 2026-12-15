@@ -19,8 +19,10 @@ from starlette.types import Receive
 
 from gateway.api.convert import to_chat_completion_chunks
 from gateway.api.errors import gateway_error_for, log_provider_error
+from gateway.api.rate_limit import settle_tokens
 from gateway.core.context import current_request_context, get_request_id
-from gateway.domain import ChatChunk, ProviderError, UsageMeter
+from gateway.domain import ChatChunk, ProviderError, Usage, UsageMeter
+from gateway.limits import TokenReservation
 
 # no-cache: nobody may store a stream. X-Accel-Buffering: no tells nginx (and proxies
 # that copy its convention) to pass each event on at once instead of collecting the
@@ -97,10 +99,9 @@ def _record_outcome(outcome: str) -> None:
         context.stream_outcome = outcome
 
 
-def _record_usage(meter: UsageMeter) -> None:
+def _record_usage(usage: Usage, *, estimated: bool) -> None:
     context = current_request_context()
     if context is not None:
-        usage, estimated = meter.settle()
         context.record_usage(usage, estimated=estimated)
 
 
@@ -113,6 +114,7 @@ async def sse_body(
     model: str,
     include_usage: bool,
     meter: UsageMeter,
+    reservation: TokenReservation | None = None,
 ) -> AsyncIterator[bytes]:
     """The response body: one event per wire chunk, then ``[DONE]``.
 
@@ -123,7 +125,8 @@ async def sse_body(
     stream, which closes the upstream connection.
 
     ``meter`` sees every chunk, so ``finally`` can record the usage however the stream
-    ends: the provider's count, or an estimate if it never came.
+    ends: the provider's count, or an estimate if it never came. The same count settles
+    the request's tokens-per-minute ``reservation``.
     """
     # Like OpenAI: with include_usage, every chunk has "usage" (null until the last);
     # without it, the key is absent and the usage chunk is not sent at all.
@@ -152,8 +155,13 @@ async def sse_body(
         raise  # the task must still end as cancelled
     finally:
         # Every exit passes here: completed, error event, or cancelled.
-        _record_usage(meter)
-        await _close(chunks)
+        usage, estimated = meter.settle()
+        _record_usage(usage, estimated=estimated)
+        try:
+            await _close(chunks)
+        finally:
+            # Shielded inside: still settled if we are being cancelled.
+            await settle_tokens(reservation, usage.total_tokens)
 
 
 async def _chain(head: list[ChatChunk], rest: AsyncIterator[ChatChunk]) -> AsyncIterator[ChatChunk]:

@@ -128,6 +128,7 @@ async def test_with_redis_down_requests_are_let_through_and_logged(
 
     # With Redis up, an rpm of 1 would have refused the second and third.
     assert [response.status_code for response in responses] == [200, 200, 200]
-    assert caplog.text.count("rate_limit_unavailable") == 3
+    # Twice a request: its requests-per-minute check and its tokens-per-minute reservation.
+    assert caplog.text.count("rate_limit_unavailable") == 6
     # Refused on Linux, a connect timeout on Windows: either way, named by type.
     assert "ConnectionError" in caplog.text or "TimeoutError" in caplog.text

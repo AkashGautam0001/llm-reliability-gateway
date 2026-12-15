@@ -14,7 +14,7 @@ from gateway.api.dependencies import (
     RouterDep,
 )
 from gateway.api.limits import LimitedChatRequest
-from gateway.api.rate_limit import enforce_rate_limit
+from gateway.api.rate_limit import enforce_rate_limit, reserve_tokens, settle_tokens
 from gateway.api.streaming import (
     CLIENT_CLOSED_REQUEST,
     MEDIA_TYPE,
@@ -62,13 +62,23 @@ async def create_chat_completion(
     is still an ordinary error response; a failure after it becomes an error event in the
     stream, with no fallback. A client that leaves during that wait cancels the upstream
     call; after it, the server notices and cancels the stream (see ``sse_body``).
+
+    Tokens per minute are reserved once the candidates are known and settled however the
+    call ends: to the provider's count, to the stream's estimate, or to zero on failure.
     """
     principal.scopes.require_alias(body.model)
     request = to_domain(body)
     candidates = routes.candidates(request.model, request, streaming=body.stream)
+    # Tokens per minute: reserved on an estimate now, settled to the real count after.
+    reservation = await reserve_tokens(http_request, principal, request)
     completion_id, created = new_completion_id(), int(time.time())
     if not body.stream:
-        result = await executor.complete(request, candidates, deadline)
+        try:
+            result = await executor.complete(request, candidates, deadline)
+        except BaseException:
+            await settle_tokens(reservation, 0)  # no answer: nothing was used
+            raise
+        await settle_tokens(reservation, result.usage.total_tokens)
         context.record_usage(result.usage, estimated=False)
         return to_chat_completion(result, id=completion_id, created=created)
 
@@ -77,7 +87,11 @@ async def create_chat_completion(
     try:
         first = await first_chunk(chunks, http_request.receive)
     except ClientDisconnectedError:
+        await settle_tokens(reservation, 0)
         return Response(status_code=CLIENT_CLOSED_REQUEST)  # for the log: nobody reads it
+    except BaseException:
+        await settle_tokens(reservation, 0)
+        raise
     served_by = executor.served_by
     include_usage = body.stream_options is not None and body.stream_options.include_usage
     return StreamingResponse(
@@ -90,6 +104,7 @@ async def create_chat_completion(
             model=(served_by or candidates[0]).model,
             include_usage=include_usage,
             meter=UsageMeter.for_request(request),
+            reservation=reservation,
         ),
         media_type=MEDIA_TYPE,
         headers=STREAM_HEADERS,

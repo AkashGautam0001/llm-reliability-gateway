@@ -46,4 +46,5 @@ redis.call('HSET', KEYS[1], 'tokens', tokens, 'ts', now)
 -- keys cost no memory. The extra second keeps it from expiring a moment early.
 redis.call('PEXPIRE', KEYS[1], reset_ms + 1000)
 
-return {allowed, math.floor(tokens), retry_after_ms, reset_ms}
+-- Tokens can be below zero after token_adjust.lua took an overrun: none remain then.
+return {allowed, math.max(0, math.floor(tokens)), retry_after_ms, reset_ms}

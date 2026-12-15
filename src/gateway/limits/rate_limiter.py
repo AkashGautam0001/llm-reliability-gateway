@@ -8,21 +8,34 @@ The read, refill, check and deduct happen in one Lua script (``lua/token_bucket.
 Redis runs a script without interleaving any other command, so two gateway instances
 can never both take the last token. Done as separate GET and SET calls from Python,
 they could.
+
+The same buckets meter tokens per minute: ``reserve`` takes an estimate before the call,
+and ``TokenReservation.settle`` corrects it to the provider's count afterwards.
 """
 
+import asyncio
 import uuid
 from dataclasses import dataclass
 from importlib.resources import files
 from typing import Final
 
 from redis.asyncio import Redis
+from redis.exceptions import RedisError
 
+from gateway.core.logging import get_logger
 from gateway.redis import LuaScript
 
-TOKEN_BUCKET: Final = LuaScript(
-    "token_bucket",
-    files("gateway.limits").joinpath("lua", "token_bucket.lua").read_text(encoding="utf-8"),
-)
+
+def _script(name: str) -> LuaScript:
+    return LuaScript(
+        name, files("gateway.limits").joinpath("lua", f"{name}.lua").read_text(encoding="utf-8")
+    )
+
+
+TOKEN_BUCKET: Final = _script("token_bucket")
+TOKEN_ADJUST: Final = _script("token_adjust")
+
+log = get_logger("gateway.limits")
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +57,11 @@ class Bucket:
         minute it never gets more than twice its limit, and over a long run exactly it.
         """
         return cls(key=f"rl:{key_id}:req", capacity=rpm, refill_per_s=rpm / 60)
+
+    @classmethod
+    def tokens_per_minute(cls, key_id: uuid.UUID, tpm: int) -> "Bucket":
+        """A key's token bucket: like its request bucket, counted in model tokens."""
+        return cls(key=f"rl:{key_id}:tok", capacity=tpm, refill_per_s=tpm / 60)
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,3 +105,89 @@ class RateLimiter:
             retry_after_s=retry_after_ms / 1000,
             reset_after_s=reset_ms / 1000,
         )
+
+    async def reserve(
+        self, bucket: Bucket, tokens: int
+    ) -> "tuple[Decision, TokenReservation | None]":
+        """Take an estimated ``tokens`` from ``bucket`` before a call; settle it after.
+
+        Returns the decision and, if allowed, the reservation to settle. A request
+        bigger than the whole bucket reserves the whole bucket: it waits for a full one,
+        then the settlement charges the rest as debt. Refusing it would refuse it
+        forever, whatever the key's real usage.
+
+        Raises ``RedisError`` like ``acquire``.
+        """
+        cost = max(1, min(tokens, bucket.capacity))
+        decision = await self.acquire(bucket, cost)
+        if not decision.allowed:
+            return decision, None
+        return decision, TokenReservation(self, bucket, cost)
+
+    async def adjust(self, bucket: Bucket, delta: int) -> int:
+        """Give ``delta`` tokens back to ``bucket`` (or take them, if negative), up to its
+        capacity. Returns the tokens it now holds; negative while it is in debt."""
+        reply = await TOKEN_ADJUST(
+            self._client, keys=[bucket.key], args=[bucket.capacity, bucket.refill_per_s, delta]
+        )
+        if not isinstance(reply, int):  # pragma: no cover - only if script and code disagree
+            msg = f"unexpected reply from {TOKEN_ADJUST!r}: {reply!r}"
+            raise RuntimeError(msg)
+        return reply
+
+
+# Settlements still running after the request that started them was cancelled. Held here
+# so they aren't garbage-collected mid-flight (the event loop keeps only weak references).
+_settling: set[asyncio.Task[None]] = set()
+
+
+class TokenReservation:
+    """Tokens taken from a bucket on an estimate, to be squared with what was used.
+
+    Estimate, then correct: before the call only an estimate exists (prompt plus the
+    reply's ``max_tokens``); after it, the provider's count. ``settle`` gives back what
+    was reserved and not used, or takes the overrun, so that over time the bucket is
+    charged exactly what the key used.
+    """
+
+    def __init__(self, limiter: RateLimiter, bucket: Bucket, reserved: int) -> None:
+        self.limiter = limiter
+        self.bucket = bucket
+        self.reserved = reserved
+        self.settled = False
+
+    def __repr__(self) -> str:
+        return f"TokenReservation({self.bucket.key!r}, reserved={self.reserved})"
+
+    async def settle(self, used: int) -> None:
+        """Charge ``used`` tokens in place of the reservation. Only the first call counts.
+
+        ``used=0`` releases the reservation entirely: a call that failed before the
+        provider generated anything.
+
+        Never raises for Redis: an unsettled reservation over-charges the key only until
+        the bucket refills, which costs less than failing a request that has already
+        been served. And the settlement is shielded: a request cancelled meanwhile (its
+        client left) still has its tokens squared.
+        """
+        if self.settled:
+            return
+        self.settled = True
+        delta = self.reserved - used
+        if delta == 0:
+            return
+        task = asyncio.create_task(self._adjust(delta))
+        _settling.add(task)
+        task.add_done_callback(_settling.discard)
+        await asyncio.shield(task)
+
+    async def _adjust(self, delta: int) -> None:
+        try:
+            await self.limiter.adjust(self.bucket, delta)
+        except RedisError as exc:
+            log.warning(
+                "token_settle_failed",
+                bucket=self.bucket.key,
+                delta=delta,
+                error_type=type(exc).__name__,
+            )
