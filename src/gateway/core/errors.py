@@ -133,6 +133,14 @@ class AliasNotAllowedError(PermissionDeniedError):
     default_message = "This API key is not allowed to use that model."
 
 
+class ModelNotPricedError(PermissionDeniedError):
+    """A key with a spending budget asked for a model with no price: its cost can't be
+    known, so it can't be held to the budget. Fixed by adding the price, not by retrying."""
+
+    code = "model_not_priced"
+    default_message = "This API key has a spending budget, and that model has no price."
+
+
 class NotFoundError(GatewayError):
     status = 404
     error_type = "not_found_error"
@@ -221,6 +229,14 @@ class UpstreamRateLimitedError(ServiceUnavailableError):
 
     code = "upstream_rate_limited"
     default_message = "The upstream provider is rate-limiting the gateway. Retry later."
+
+
+class BudgetUnavailableError(ServiceUnavailableError):
+    """The key has a spending budget and its counters can't be reached (Redis is down).
+    Budgets fail closed: an unchecked request could spend money that can't be taken back."""
+
+    code = "budget_unavailable"
+    default_message = "Spending budgets can't be checked right now. Retry later."
 
 
 class AllProvidersUnavailableError(ServiceUnavailableError):

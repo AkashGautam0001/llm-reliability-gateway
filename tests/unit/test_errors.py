@@ -28,6 +28,7 @@ TAXONOMY: list[tuple[type[GatewayError], int, str, str, bool]] = [
     (errors.AuthenticationError, 401, "authentication_error", "invalid_api_key", False),
     (errors.PermissionDeniedError, 403, "permission_error", "permission_denied", False),
     (errors.AliasNotAllowedError, 403, "permission_error", "alias_not_allowed", False),
+    (errors.ModelNotPricedError, 403, "permission_error", "model_not_priced", False),
     (errors.NotFoundError, 404, "not_found_error", "not_found", False),
     (errors.ModelNotFoundError, 404, "invalid_request_error", "model_not_found", False),
     (errors.NoCapableCandidateError, 400, "invalid_request_error", "no_capable_candidate", False),
@@ -46,6 +47,7 @@ TAXONOMY: list[tuple[type[GatewayError], int, str, str, bool]] = [
     (errors.ServiceUnavailableError, 503, "api_error", "service_unavailable", True),
     (errors.OverloadedError, 503, "api_error", "overloaded", True),
     (errors.UpstreamRateLimitedError, 503, "api_error", "upstream_rate_limited", True),
+    (errors.BudgetUnavailableError, 503, "api_error", "budget_unavailable", True),
     (
         errors.AllProvidersUnavailableError,
         503,

@@ -14,9 +14,11 @@ import asyncio
 import json
 from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import replace
+from decimal import Decimal
 
 from starlette.types import Receive
 
+from gateway.api.budgets import settle_budget
 from gateway.api.convert import to_chat_completion_chunks
 from gateway.api.errors import gateway_error_for, log_provider_error
 from gateway.api.rate_limit import settle_tokens
@@ -24,6 +26,7 @@ from gateway.core.context import current_request_context, get_request_id
 from gateway.cost import Price, cost_or_none
 from gateway.domain import ChatChunk, ProviderError, Usage, UsageMeter
 from gateway.limits import TokenReservation
+from gateway.limits.budget import BudgetReservation
 
 # no-cache: nobody may store a stream. X-Accel-Buffering: no tells nginx (and proxies
 # that copy its convention) to pass each event on at once instead of collecting the
@@ -100,10 +103,10 @@ def _record_outcome(outcome: str) -> None:
         context.stream_outcome = outcome
 
 
-def _record_usage(usage: Usage, *, estimated: bool, price: Price | None) -> None:
+def _record_usage(usage: Usage, *, estimated: bool, cost: Decimal | None) -> None:
     context = current_request_context()
     if context is not None:
-        context.record_usage(usage, estimated=estimated, cost=cost_or_none(usage, price))
+        context.record_usage(usage, estimated=estimated, cost=cost)
 
 
 async def sse_body(
@@ -116,6 +119,7 @@ async def sse_body(
     include_usage: bool,
     meter: UsageMeter,
     reservation: TokenReservation | None = None,
+    budget: BudgetReservation | None = None,
     price: Price | None = None,
 ) -> AsyncIterator[bytes]:
     """The response body: one event per wire chunk, then ``[DONE]``.
@@ -129,8 +133,9 @@ async def sse_body(
     ``meter`` sees every chunk, so ``finally`` can record the usage however the stream
     ends: the provider's count, or an estimate if it never came. The same count settles
     the request's tokens-per-minute ``reservation``, and is costed at ``price``: in the
-    usage chunk (when the client asked for it) and on the request context, for the log.
-    A stream cut short is costed on the estimate, and the log says so.
+    usage chunk (when the client asked for it), on the request context for the log, and
+    against the ``budget`` reservation. A stream cut short is costed on the estimate,
+    and the log says so.
     """
     # Like OpenAI: with include_usage, every chunk has "usage" (null until the last);
     # without it, the key is absent and the usage chunk is not sent at all.
@@ -161,12 +166,16 @@ async def sse_body(
     finally:
         # Every exit passes here: completed, error event, or cancelled.
         usage, estimated = meter.settle()
-        _record_usage(usage, estimated=estimated, price=price)
+        cost = cost_or_none(usage, price)
+        _record_usage(usage, estimated=estimated, cost=cost)
         try:
             await _close(chunks)
         finally:
-            # Shielded inside: still settled if we are being cancelled.
-            await settle_tokens(reservation, usage.total_tokens)
+            # Both shielded inside: still settled if we are being cancelled.
+            try:
+                await settle_tokens(reservation, usage.total_tokens)
+            finally:
+                await settle_budget(budget, cost)
 
 
 async def _chain(head: list[ChatChunk], rest: AsyncIterator[ChatChunk]) -> AsyncIterator[ChatChunk]:

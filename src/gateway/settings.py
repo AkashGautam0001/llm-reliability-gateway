@@ -171,6 +171,21 @@ class RateLimitSettings(BaseModel):
     redis_retry_s: float = Field(default=5.0, gt=0)
 
 
+class BudgetSettings(BaseModel):
+    """Spending budgets (set with ``gateway budgets set``), enforced through Redis.
+
+    Each request on a budget reserves its worst-case cost before the call and settles
+    to its real cost after. A reservation never settled (its gateway crashed) is kept
+    for the rest of the request's deadline plus ``reservation_margin_s``.
+
+    If Redis is down, requests on a budget are refused (503 ``budget_unavailable``):
+    budgets fail closed. Keys without a budget never touch these counters.
+    """
+
+    enabled: bool = True
+    reservation_margin_s: float = Field(default=60.0, gt=0)
+
+
 class ReadinessSettings(BaseModel):
     """The ``/readyz`` probe: each dependency check must answer within ``timeout_s``.
 
@@ -237,6 +252,7 @@ class Settings(BaseSettings):
     redis: RedisSettings = RedisSettings()
     readiness: ReadinessSettings = ReadinessSettings()
     rate_limit: RateLimitSettings = RateLimitSettings()
+    budgets: BudgetSettings = BudgetSettings()
     auth: AuthSettings = AuthSettings()
 
     @model_validator(mode="after")

@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response, StreamingResponse
 
+from gateway.api.budgets import reserve_budget, settle_budget
 from gateway.api.convert import to_chat_completion, to_domain
 from gateway.api.dependencies import (
     DeadlineDep,
@@ -27,6 +28,8 @@ from gateway.api.streaming import (
 from gateway.core.ids import new_completion_id
 from gateway.cost import Price, PriceTable, cost_or_none
 from gateway.domain import UsageMeter
+from gateway.limits import TokenReservation
+from gateway.limits.budget import BudgetReservation
 from gateway.routing.config import Candidate
 from gateway.schemas.chat import ChatCompletion
 
@@ -69,6 +72,8 @@ async def create_chat_completion(
 
     Tokens per minute are reserved once the candidates are known and settled however the
     call ends: to the provider's count, to the stream's estimate, or to zero on failure.
+    Spending budgets the same way, in USD: the worst case is reserved before the call and
+    the real cost settled after it.
 
     The cost is the usage at the price of the candidate that answered, as in force when
     the request arrived: in ``X-Cost-USD`` and ``usage.cost_usd`` for a JSON answer; in
@@ -79,18 +84,34 @@ async def create_chat_completion(
     candidates = routes.candidates(request.model, request, streaming=body.stream)
     # Tokens per minute: reserved on an estimate now, settled to the real count after.
     reservation = await reserve_tokens(http_request, principal, request)
-    # One moment for the whole request: its `created` and the prices it is charged at.
+    # One moment for the whole request: its `created`, the prices it is charged at and
+    # the budget period it counts in.
     requested_at = datetime.now(UTC)
+    try:
+        # After the rate limits: a throttled request holds no budget.
+        budget = await reserve_budget(
+            http_request,
+            principal,
+            request,
+            candidates,
+            prices=prices,
+            deadline=deadline,
+            requested_at=requested_at,
+        )
+    except BaseException:
+        await settle_tokens(reservation, 0)
+        raise
     completion_id, created = new_completion_id(), int(requested_at.timestamp())
     if not body.stream:
         try:
             result = await executor.complete(request, candidates, deadline)
         except BaseException:
-            await settle_tokens(reservation, 0)  # no answer: nothing was used
+            await _release(reservation, budget)  # no answer: nothing was used
             raise
         await settle_tokens(reservation, result.usage.total_tokens)
         price = _price(prices, executor.served_by or candidates[0], requested_at)
         cost = cost_or_none(result.usage, price)
+        await settle_budget(budget, cost)
         context.record_usage(result.usage, estimated=False, cost=cost)
         return to_chat_completion(result, id=completion_id, created=created, cost=cost)
 
@@ -99,10 +120,10 @@ async def create_chat_completion(
     try:
         first = await first_chunk(chunks, http_request.receive)
     except ClientDisconnectedError:
-        await settle_tokens(reservation, 0)
+        await _release(reservation, budget)
         return Response(status_code=CLIENT_CLOSED_REQUEST)  # for the log: nobody reads it
     except BaseException:
-        await settle_tokens(reservation, 0)
+        await _release(reservation, budget)
         raise
     # The candidate that answered; the first one if the stream was empty.
     served_by = executor.served_by or candidates[0]
@@ -117,11 +138,20 @@ async def create_chat_completion(
             include_usage=include_usage,
             meter=UsageMeter.for_request(request),
             reservation=reservation,
+            budget=budget,
             price=_price(prices, served_by, requested_at),
         ),
         media_type=MEDIA_TYPE,
         headers=STREAM_HEADERS,
     )
+
+
+async def _release(tokens: TokenReservation | None, budget: BudgetReservation | None) -> None:
+    """Give back everything reserved: the call ended without producing anything."""
+    try:
+        await settle_tokens(tokens, 0)
+    finally:
+        await settle_budget(budget, None)
 
 
 def _price(prices: PriceTable, candidate: Candidate, when: datetime) -> Price | None:

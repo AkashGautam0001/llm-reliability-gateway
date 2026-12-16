@@ -21,6 +21,7 @@ from gateway.core.logging import configure_logging, get_logger
 from gateway.cost import load_price_table, unpriced
 from gateway.db import create_db_engine, create_session_factory, ping_database
 from gateway.limits import DegradingRateLimiter, LocalRateLimiter, RateLimiter
+from gateway.limits.budget import BudgetLedger
 from gateway.limits.tokens import warm_up as warm_up_tokenizer
 from gateway.providers import Provider
 from gateway.providers.anthropic import AnthropicProvider
@@ -69,9 +70,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         if rate_limit.enabled
         else None
     )
-    # The tokenizer for tokens-per-minute estimates; None falls back to a heuristic.
+    # Budgets in Redis only, with no local fallback: they fail closed. None when off.
+    budgets_on = settings.budgets.enabled
+    app.state.budget_ledger = BudgetLedger(redis_client) if budgets_on else None
+    # The tokenizer for token estimates (tokens per minute, budgets); None falls back to
+    # a heuristic.
     tpm_on = rate_limit.enabled and rate_limit.tpm_enabled
-    app.state.prompt_encoding = await warm_up_tokenizer() if tpm_on else None
+    app.state.prompt_encoding = await warm_up_tokenizer() if tpm_on or budgets_on else None
     # What /readyz checks. Probes, not clients, so tests can swap in their own.
     app.state.readiness_probes = {
         "postgres": partial(ping_database, db_engine),
