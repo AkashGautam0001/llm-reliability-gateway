@@ -175,8 +175,10 @@ class BudgetSettings(BaseModel):
     """Spending budgets (set with ``gateway budgets set``), enforced through Redis.
 
     Each request on a budget reserves its worst-case cost before the call and settles
-    to its real cost after. A reservation never settled (its gateway crashed) is kept
-    for the rest of the request's deadline plus ``reservation_margin_s``.
+    to its real cost after. A reservation never settled (its gateway crashed) counts as
+    abandoned after the request's deadline plus ``reservation_margin_s``; a reaper on
+    each instance looks every ``reaper_interval_s`` and releases those, ``reaper_batch``
+    per Redis call. Only one instance reaps at a time.
 
     If Redis is down, requests on a budget are refused (503 ``budget_unavailable``):
     budgets fail closed. Keys without a budget never touch these counters.
@@ -184,6 +186,8 @@ class BudgetSettings(BaseModel):
 
     enabled: bool = True
     reservation_margin_s: float = Field(default=60.0, gt=0)
+    reaper_interval_s: float = Field(default=10.0, gt=0)
+    reaper_batch: int = Field(default=100, ge=1)
 
 
 class ReadinessSettings(BaseModel):

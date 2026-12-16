@@ -1,5 +1,7 @@
 """Application factory: builds a fully configured FastAPI app from a Settings object."""
 
+import asyncio
+import contextlib
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -22,6 +24,7 @@ from gateway.cost import load_price_table, unpriced
 from gateway.db import create_db_engine, create_session_factory, ping_database
 from gateway.limits import DegradingRateLimiter, LocalRateLimiter, RateLimiter
 from gateway.limits.budget import BudgetLedger
+from gateway.limits.reaper import BudgetReaper
 from gateway.limits.tokens import warm_up as warm_up_tokenizer
 from gateway.providers import Provider
 from gateway.providers.anthropic import AnthropicProvider
@@ -37,6 +40,9 @@ from gateway.routing import Router, load_routing_config
 from gateway.settings import Settings, get_settings
 
 log = get_logger("gateway.startup")
+
+# How long shutdown waits for a reaper round in progress, before cancelling it.
+REAPER_STOP_TIMEOUT_S = 5.0
 
 
 @asynccontextmanager
@@ -89,6 +95,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         clock=app.state.clock,
     )
     app.state.authenticator = authenticator
+    reaper: BudgetReaper | None = None
+    reaper_task: asyncio.Task[None] | None = None
     try:
         # One pooled client for every upstream call: connections (and their TLS handshakes)
         # are reused across requests. `async with` closes them all on shutdown.
@@ -120,9 +128,25 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             app.state.retry_budgets = RetryBudgets(config.retry, clock=app.state.clock)
             # And bulkheads: they count calls in flight across all requests.
             app.state.bulkheads = Bulkheads(config.bulkhead)
+            # Releases budget reservations whose request died without settling them. A
+            # task of the app's own, started last: nothing before it can fail and leave
+            # it running.
+            if budgets_on:
+                budgets = settings.budgets
+                reaper = BudgetReaper(
+                    redis_client, interval_s=budgets.reaper_interval_s, batch=budgets.reaper_batch
+                )
+                reaper_task = asyncio.create_task(reaper.run(), name="budget-reaper")
+            app.state.budget_reaper = reaper_task
             yield
     finally:
         try:
+            # The reaper first: it uses Redis, which is closed last. Asked to stop, so a
+            # round in progress finishes; cancelled only if it doesn't in time.
+            if reaper is not None and reaper_task is not None:
+                reaper.stop()
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(reaper_task, REAPER_STOP_TIMEOUT_S)
             # Background last_used_at writes first: they need the pool closed just below.
             await authenticator.aclose()
             # Close every pooled connection, so Postgres isn't left with idle sessions.

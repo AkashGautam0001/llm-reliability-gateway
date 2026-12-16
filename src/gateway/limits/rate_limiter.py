@@ -20,7 +20,6 @@ import asyncio
 import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from importlib.resources import files
 from typing import Final
 
 from redis.asyncio import Redis
@@ -29,15 +28,8 @@ from redis.exceptions import RedisError
 from gateway.core.logging import get_logger
 from gateway.redis import LuaScript
 
-
-def _script(name: str) -> LuaScript:
-    return LuaScript(
-        name, files("gateway.limits").joinpath("lua", f"{name}.lua").read_text(encoding="utf-8")
-    )
-
-
-TOKEN_BUCKET: Final = _script("token_bucket")
-TOKEN_ADJUST: Final = _script("token_adjust")
+TOKEN_BUCKET: Final = LuaScript.from_package("gateway.limits", "token_bucket")
+TOKEN_ADJUST: Final = LuaScript.from_package("gateway.limits", "token_adjust")
 
 log = get_logger("gateway.limits")
 

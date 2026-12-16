@@ -15,6 +15,7 @@ that restarts later would have forgotten the script anyway.
 
 import hashlib
 from collections.abc import Sequence
+from importlib.resources import files
 
 from redis.asyncio import Redis
 from redis.exceptions import NoScriptError
@@ -29,6 +30,12 @@ class LuaScript:
         # Redis names a script by the SHA1 of its source, so we can compute it locally
         # and never need a round-trip just to learn it. SHA1 here is an identifier.
         self.sha = hashlib.sha1(source.encode(), usedforsecurity=False).hexdigest()
+
+    @classmethod
+    def from_package(cls, package: str, name: str) -> "LuaScript":
+        """The script ``lua/{name}.lua`` shipped inside ``package``."""
+        source = files(package).joinpath("lua", f"{name}.lua").read_text(encoding="utf-8")
+        return cls(name, source)
 
     def __repr__(self) -> str:
         return f"LuaScript(name={self.name!r}, sha={self.sha[:12]!r})"

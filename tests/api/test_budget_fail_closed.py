@@ -4,6 +4,7 @@ Budgets fail closed: a key with a budget is refused rather than served unchecked
 without one is served as before. (Enforcement itself is in tests/redis/test_budgets.py.)
 """
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
@@ -137,3 +138,15 @@ async def test_budgets_turned_off_are_not_checked(
 
     assert response.status_code == 200
     assert app.state.budget_ledger is None
+    assert app.state.budget_reaper is None
+
+
+async def test_the_app_runs_a_reaper_for_its_lifetime(app: FastAPI) -> None:
+    async with app.router.lifespan_context(app):
+        reaper = app.state.budget_reaper
+        assert reaper is not None
+        await asyncio.sleep(0)  # let it start
+        assert not reaper.done()
+
+    assert reaper.done()  # stopped at shutdown, not left running
+    assert not reaper.cancelled()  # asked to stop, and it did: no command cut off

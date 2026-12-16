@@ -22,8 +22,10 @@ nano-dollars (the precision costs are rounded to): integer arithmetic in Redis i
 exact, where floats would drift. The period is part of the key, so a new period starts
 from zero by itself, and the old keys expire a grace period after it ends.
 
-Each reservation also writes a record, ``res:{reservation id}``, that settling deletes:
-what a reaper needs to release reservations whose request never settled (a crash).
+Each reservation also writes a record, ``res:{reservation id}``, that settling deletes,
+and indexes it by when it counts as abandoned (its request's deadline plus a margin).
+A request that never settles (its gateway crashed) leaves both behind, and the reaper
+(``reaper.py``) releases its estimate once that time has passed.
 """
 
 import asyncio
@@ -32,7 +34,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import ROUND_CEILING, Decimal
-from importlib.resources import files
 from typing import Final
 
 from redis.asyncio import Redis
@@ -44,19 +45,16 @@ from gateway.core.logging import get_logger
 from gateway.cost import USD_QUANTUM, format_usd
 from gateway.redis import LuaScript
 
-
-def _script(name: str) -> LuaScript:
-    return LuaScript(
-        name, files("gateway.limits").joinpath("lua", f"{name}.lua").read_text(encoding="utf-8")
-    )
-
-
-BUDGET_RESERVE: Final = _script("budget_reserve")
-BUDGET_SETTLE: Final = _script("budget_settle")
+BUDGET_RESERVE: Final = LuaScript.from_package("gateway.limits", "budget_reserve")
+BUDGET_SETTLE: Final = LuaScript.from_package("gateway.limits", "budget_settle")
 
 # How long a period's counters outlive it. Long enough for a request that reserved just
 # before midnight to settle after it: it settles against the period it reserved in.
 COUNTER_GRACE: Final = timedelta(days=1)
+
+# Every unsettled reservation's record, scored by when it counts as abandoned (Unix ms,
+# on Redis's clock): what the reaper scans.
+RESERVATION_INDEX: Final = "bud:reservations"
 
 log = get_logger("gateway.limits")
 
@@ -125,8 +123,8 @@ class BudgetLedger:
         """Reserve ``estimate`` against every budget in ``budgets``, or raise
         ``BudgetExceededError`` (and reserve nothing) if it doesn't fit in one of them.
 
-        ``now`` picks each budget's period; ``ttl_s`` is how long the reservation's record
-        lives if never settled.
+        ``now`` picks each budget's period; ``ttl_s`` is how long until the reservation,
+        if never settled, counts as abandoned and the reaper may release it.
         """
         if not budgets:
             msg = "reserve needs at least one budget"
@@ -138,7 +136,7 @@ class BudgetLedger:
         record = reservation_key(uuid.uuid4().hex)
         reply = await BUDGET_RESERVE(
             self._client,
-            keys=[record, *_counter_keys(counters)],
+            keys=[record, RESERVATION_INDEX, *_counter_keys(counters)],
             args=[
                 estimate_nanos,
                 max(1, int(ttl_s * 1000)),
@@ -168,7 +166,7 @@ class BudgetLedger:
         add ``actual`` to ``spent``. True if the reservation was released here."""
         reply = await BUDGET_SETTLE(
             self._client,
-            keys=[record, *_counter_keys(counters)],
+            keys=[record, RESERVATION_INDEX, *_counter_keys(counters)],
             args=[estimate_nanos, to_nanos(actual), *(c.expire_at_ms for c in counters)],
         )
         return reply == 1

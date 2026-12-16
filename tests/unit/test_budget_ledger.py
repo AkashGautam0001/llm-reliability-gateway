@@ -1,6 +1,8 @@
 """Budget accounting without Redis: units, counter keys, the worst-case estimate, and a
 settlement that survives Redis failing."""
 
+import asyncio
+import logging
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
@@ -23,6 +25,7 @@ from gateway.limits.budget import (
     from_nanos,
     to_nanos,
 )
+from gateway.limits.reaper import BudgetReaper
 from gateway.redis import create_redis_client
 from gateway.routing.config import Candidate
 from gateway.settings import RedisSettings
@@ -151,3 +154,24 @@ def test_a_reservation_shows_its_record_and_estimate(dead_redis: Redis) -> None:
     reservation = BudgetReservation(BudgetLedger(dead_redis), "res:x", [], 1_500_000_000)
 
     assert repr(reservation) == "BudgetReservation('res:x', estimate=1.5)"
+
+
+# --- the reaper while Redis is down -------------------------------------------------------------
+
+
+async def test_the_reaper_outlives_a_redis_outage(
+    dead_redis: Redis, caplog: pytest.LogCaptureFixture
+) -> None:
+    reaper = BudgetReaper(dead_redis, interval_s=0.01, batch=10)
+    task = asyncio.create_task(reaper.run())
+    with caplog.at_level(logging.WARNING, logger="gateway.limits"):
+        # A refused connection can take a second to report (on Windows): wait for two.
+        for _ in range(500):
+            if caplog.text.count("budget_reap_failed") >= 2:
+                break
+            await asyncio.sleep(0.01)
+
+    assert caplog.text.count("budget_reap_failed") >= 2
+    assert not task.done()  # still running, to reap once Redis is back
+    reaper.stop()
+    await asyncio.wait_for(task, 5)

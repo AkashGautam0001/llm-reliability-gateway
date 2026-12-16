@@ -22,7 +22,13 @@ from gateway.core.budgets import Budget, BudgetPeriod, BudgetScope
 from gateway.core.errors import BudgetExceededError
 from gateway.cost import Price, PriceTable
 from gateway.domain import ErrorCategory, ProviderError
-from gateway.limits.budget import COUNTER_GRACE, BudgetCounters, BudgetLedger, BudgetReservation
+from gateway.limits.budget import (
+    COUNTER_GRACE,
+    RESERVATION_INDEX,
+    BudgetCounters,
+    BudgetLedger,
+    BudgetReservation,
+)
 from gateway.main import create_app
 from gateway.settings import RedisSettings, Settings
 from tests.fakes import FakeProvider
@@ -175,9 +181,16 @@ async def test_the_reservation_record_lists_what_a_reaper_must_release(
         b"request_id": b"req-1",
         b"reserved_keys": BudgetCounters.for_period(daily, NOW).reserved_key.encode(),
     }
-    assert 0 < await redis_client.pttl(reservation.record) <= 60_000
+    # Indexed by when it counts as abandoned: 60 s from now (the ttl_s it was given).
+    abandoned_at = await redis_client.zscore(RESERVATION_INDEX, reservation.record)
+    assert abandoned_at is not None
+    seconds, micros = await redis_client.time()
+    assert abandoned_at - (seconds * 1000 + micros // 1000) == pytest.approx(60_000, abs=1_000)
+    # The record outlives that, so the reaper can still read it then.
+    assert await redis_client.pttl(reservation.record) > 60_000
     await reservation.settle(Decimal(0))
     assert not await redis_client.exists(reservation.record)
+    assert await redis_client.zcard(RESERVATION_INDEX) == 0
 
 
 async def test_counters_expire_a_grace_period_after_their_period_ends(
