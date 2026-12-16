@@ -229,6 +229,7 @@ class Settings(BaseSettings):
     http: HttpClientSettings = HttpClientSettings()
     # Relative paths are resolved from the working directory (/app in the container).
     routing_config: Path = Path("config/routing.yaml")
+    pricing_config: Path = Path("config/pricing.yaml")
     openai: OpenAISettings = OpenAISettings()
     anthropic: AnthropicSettings = AnthropicSettings()
     mock: MockProviderSettings = MockProviderSettings()

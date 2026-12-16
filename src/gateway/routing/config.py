@@ -23,6 +23,7 @@ from pydantic import (
     model_validator,
 )
 
+from gateway.core.config_files import StrictLoader, describe_errors
 from gateway.routing.capabilities import Capability
 
 # Validation context key: the provider names the running gateway has adapters for.
@@ -251,41 +252,6 @@ class RoutingConfigError(Exception):
     """The config can't be used. The message lists every problem found."""
 
 
-class _StrictLoader(yaml.SafeLoader):
-    """``yaml.SafeLoader`` that also rejects duplicate keys.
-
-    Plain YAML keeps the *last* value for a repeated key, silently: a second ``fast:``
-    alias pasted lower in the file would replace the first without a word.
-    """
-
-
-def _construct_mapping(loader: _StrictLoader, node: yaml.MappingNode) -> dict[Any, Any]:
-    seen: set[Any] = set()
-    for key_node, _ in node.value:
-        key = loader.construct_object(key_node)
-        if key in seen:
-            raise yaml.constructor.ConstructorError(
-                "while reading a mapping",
-                node.start_mark,
-                f"found duplicate key {key!r}",
-                key_node.start_mark,
-            )
-        seen.add(key)
-    return loader.construct_mapping(node)
-
-
-_StrictLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_mapping)
-
-
-def _describe(error: ValidationError) -> str:
-    lines = []
-    for problem in error.errors():
-        location = ".".join(str(part) for part in problem["loc"]) or "(top level)"
-        message = problem["msg"].removeprefix("Value error, ")
-        lines.append(f"  {location}: {message}")
-    return "\n".join(lines)
-
-
 def parse_routing_config(
     data: Mapping[str, Any], *, known_providers: Collection[str] | None = None
 ) -> RoutingConfig:
@@ -295,7 +261,7 @@ def parse_routing_config(
     except ValidationError as exc:
         count = exc.error_count()
         msg = f"invalid routing config ({count} problem{'s' if count > 1 else ''}):\n"
-        raise RoutingConfigError(msg + _describe(exc)) from None
+        raise RoutingConfigError(msg + describe_errors(exc)) from None
 
 
 def load_routing_config(
@@ -308,10 +274,7 @@ def load_routing_config(
         msg = f"cannot read routing config {path}: {exc.strerror or exc}"
         raise RoutingConfigError(msg) from None
     try:
-        # SafeLoader builds only plain data (dicts, lists, strings, numbers). yaml.load
-        # with the full loader can construct arbitrary Python objects from tags like
-        # !!python/object/apply: loading an untrusted file would run code.
-        data = yaml.load(text, Loader=_StrictLoader)  # noqa: S506 - a SafeLoader subclass
+        data = yaml.load(text, Loader=StrictLoader)  # noqa: S506 - a SafeLoader subclass
     except yaml.YAMLError as exc:
         msg = f"routing config {path} is not valid YAML: {exc}"
         raise RoutingConfigError(msg) from None

@@ -1,0 +1,29 @@
+# Price table: what each provider model costs, in USD per million tokens.
+#
+# Each model keeps its whole history. A request is costed at the entry in force when it
+# was made, so never edit or delete a past entry: add a new one with a later
+# effective_from. Validated at startup; a file with any problem stops the gateway.
+#
+#   effective_from          a date (midnight UTC) or a UTC time: 2026-12-01T09:00:00Z
+#   input_per_mtok          prompt tokens
+#   output_per_mtok         generated tokens
+#   cached_input_per_mtok   prompt tokens read from the provider's cache (optional;
+#                           defaults to input_per_mtok, i.e. no discount)
+#
+# Numbers are read as exact decimals, never as binary floats. Bump `version` on every
+# change. A model the routing config uses without a price here is logged at startup
+# (price_missing), and its requests can't be costed.
+#
+# The mock's prices are made up, so the cost path has something to compute against.
+# Add real models from the provider's published pricing page when you route to them.
+
+version: 1
+
+prices:
+  mock:
+    mock-small:
+      - { effective_from: 2026-12-01, input_per_mtok: 0.10, output_per_mtok: 0.40, cached_input_per_mtok: 0.025 }
+    mock-large:
+      - { effective_from: 2026-12-01, input_per_mtok: 3.00, output_per_mtok: 15.00, cached_input_per_mtok: 0.30 }
+      # A price cut: requests made before it keep the old price.
+      - { effective_from: 2026-12-15, input_per_mtok: 2.50, output_per_mtok: 10.00, cached_input_per_mtok: 0.25 }

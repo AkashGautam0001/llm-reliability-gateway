@@ -76,6 +76,8 @@ With `"stream": true` the answer comes as Server-Sent Events (`text/event-stream
 
 The routing config is validated at startup: an unknown provider, a typo'd key or inconsistent timeouts stop the gateway with every problem listed. Set `GATEWAY_ROUTING_CONFIG` to use another file. An unknown alias gets `404 model_not_found`.
 
+Prices live in `config/pricing.yaml` (`GATEWAY_PRICING_CONFIG`), in USD per million tokens for input, output and cached input. Each model keeps its whole price history, each entry with an `effective_from`, and a request is priced at the entry in force when it was made, so a price change never alters what earlier requests cost: add a new entry, never edit an old one. Prices are exact decimals, read from the file's text without passing through a binary float. A broken price table stops startup; a routed model with no price is logged as `price_missing`.
+
 The config's `models` section declares what each provider model can do (`streaming`, `tools`, `json_mode`, `vision`) and its `context_window`, and every candidate must have an entry. A request is only routed to models that can serve it. Tools, JSON mode or images need the matching capability, and the request (estimated at about 4 characters per token, plus `max_tokens`) must fit the window. If no model behind the alias qualifies, the answer is `400 no_capable_candidate`, naming what was missing.
 
 `GET /v1/models` lists the aliases in OpenAI's format (so `client.models.list()` works), and `GET /v1/models/{alias}` describes one. Only aliases are listed, never the provider models behind them.

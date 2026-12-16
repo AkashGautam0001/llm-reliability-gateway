@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from functools import partial
 
 from fastapi import Depends, FastAPI
@@ -16,7 +17,8 @@ from gateway.api.overload import LoadSheddingMiddleware
 from gateway.auth.authenticator import Authenticator
 from gateway.auth.store import SqlKeyStore
 from gateway.core.clock import SYSTEM_CLOCK
-from gateway.core.logging import configure_logging
+from gateway.core.logging import configure_logging, get_logger
+from gateway.cost import load_price_table, unpriced
 from gateway.db import create_db_engine, create_session_factory, ping_database
 from gateway.limits import DegradingRateLimiter, LocalRateLimiter, RateLimiter
 from gateway.limits.tokens import warm_up as warm_up_tokenizer
@@ -32,6 +34,8 @@ from gateway.resilience.bulkhead import Bulkheads
 from gateway.resilience.retry_budget import RetryBudgets
 from gateway.routing import Router, load_routing_config
 from gateway.settings import Settings, get_settings
+
+log = get_logger("gateway.startup")
 
 
 @asynccontextmanager
@@ -98,6 +102,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             # rather than surfacing as errors on the first requests.
             config = load_routing_config(settings.routing_config, known_providers=providers.keys())
             app.state.router = Router(config)
+            # The same for prices: a broken price table stops startup. A routed model
+            # without a price doesn't (its requests can't be costed); it is logged.
+            prices = load_price_table(settings.pricing_config)
+            app.state.prices = prices
+            routed = [(p, m) for p, models in config.models.items() for m in models]
+            for provider, model in unpriced(prices, routed, datetime.now(UTC)):
+                log.warning("price_missing", provider=provider, model=model)
             # Breakers must outlive requests to be any use: one registry for the app's life.
             app.state.breakers = BreakerRegistry(config.breaker, clock=app.state.clock)
             # The same for retry budgets: they count retries across all requests.
