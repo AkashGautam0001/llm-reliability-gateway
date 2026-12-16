@@ -13,6 +13,7 @@ from gateway.core.clock import Clock
 from gateway.core.context import RequestContext, current_request_context
 from gateway.core.deadline import DEADLINE_HEADER, Deadline, parse_deadline_header
 from gateway.core.errors import PermissionDeniedError
+from gateway.cost import PriceTable
 from gateway.providers import Provider
 from gateway.resilience.breaker import BreakerRegistry
 from gateway.resilience.bulkhead import Bulkheads
@@ -50,6 +51,15 @@ async def get_router(request: Request) -> Router:
 
 
 RouterDep = Annotated[Router, Depends(get_router)]
+
+
+async def get_prices(request: Request) -> PriceTable:
+    """The price table loaded at startup. Tests swap it for prices of their own."""
+    prices: PriceTable = request.app.state.prices
+    return prices
+
+
+PricesDep = Annotated[PriceTable, Depends(get_prices)]
 
 
 async def request_context() -> RequestContext:

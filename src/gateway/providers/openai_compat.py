@@ -41,6 +41,7 @@ from gateway.providers.base import CallTimeouts
 from gateway.providers.http import call_timeout
 from gateway.providers.sse import iter_sse_events
 from gateway.schemas.chat import ChatCompletion, ChatCompletionChunk
+from gateway.schemas.chat import Usage as WireUsage
 
 # Provider error messages go to logs, never to clients; still, keep a log line bounded.
 MAX_ERROR_MESSAGE_CHARS = 500
@@ -186,7 +187,7 @@ def parse_completion(content: bytes, *, provider: str) -> ChatResult:
         model=completion.model,
         content=message.content,
         finish_reason=FinishReason(choice.finish_reason),
-        usage=Usage(completion.usage.prompt_tokens, completion.usage.completion_tokens),
+        usage=_usage(completion.usage),
         tool_calls=tuple(
             ToolCall(id=c.id, name=c.function.name, arguments=c.function.arguments)
             for c in message.tool_calls or ()
@@ -194,6 +195,12 @@ def parse_completion(content: bytes, *, provider: str) -> ChatResult:
         refusal=message.refusal,
         provider_response_id=completion.id,
     )
+
+
+def _usage(usage: WireUsage) -> Usage:
+    details = usage.prompt_tokens_details
+    cached = details.cached_tokens if details is not None else 0
+    return Usage(usage.prompt_tokens, usage.completion_tokens, cached)
 
 
 # --- stream chunks ---------------------------------------------------------------------------
@@ -226,7 +233,7 @@ def parse_chunk(data: str, *, provider: str) -> ChatChunk | None:
             provider=provider,
             status=200,
         ) from None
-    usage = Usage(chunk.usage.prompt_tokens, chunk.usage.completion_tokens) if chunk.usage else None
+    usage = _usage(chunk.usage) if chunk.usage else None
     if not chunk.choices:
         return ChatChunk(usage=usage) if usage is not None else None
     choice = chunk.choices[0]

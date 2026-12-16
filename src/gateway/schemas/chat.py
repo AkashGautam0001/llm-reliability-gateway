@@ -5,10 +5,12 @@ field is rejected with a 400 that names it, rather than silently ignored: a clie
 sets ``logit_bias`` must not believe it took effect.
 """
 
+from decimal import Decimal
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PlainSerializer
 
+from gateway.cost.calculate import format_usd
 from gateway.schemas.base import StrictModel
 from gateway.schemas.messages import NAME_PATTERN, Message
 
@@ -124,10 +126,28 @@ class ChatCompletionRequest(StrictModel):
 FinishReason = Literal["stop", "length", "tool_calls", "content_filter"]
 
 
+def _absent(value: object) -> bool:
+    return value is None
+
+
+class PromptTokensDetails(BaseModel):
+    cached_tokens: int = Field(default=0, ge=0)
+
+
+# A cost as exact decimal text ("0.0000009"), never a float: JSON numbers are read as
+# binary floats by most clients, and a float can't hold most decimal fractions exactly.
+UsdText = Annotated[Decimal, PlainSerializer(format_usd, return_type=str, when_used="json")]
+
+
 class Usage(BaseModel):
     prompt_tokens: int = Field(ge=0)
     completion_tokens: int = Field(ge=0)
     total_tokens: int = Field(ge=0)
+    # Of prompt_tokens, those read from the provider's prompt cache. Left out when none.
+    prompt_tokens_details: PromptTokensDetails | None = Field(default=None, exclude_if=_absent)
+    # The gateway's own addition: what the request cost, in USD, at the price in force
+    # when it was made. Left out when it can't be costed (a model with no price).
+    cost_usd: UsdText | None = Field(default=None, exclude_if=_absent)
 
 
 # Response-side tool calls are lenient (no name pattern, extra keys allowed): we must never

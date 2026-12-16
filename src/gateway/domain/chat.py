@@ -135,8 +135,13 @@ class ChatRequest:
 
 @dataclass(frozen=True, slots=True)
 class Usage:
+    """Tokens one call used. ``input_tokens`` is everything the model read, cached or
+    not; ``cached_input_tokens`` is the part of it read from the provider's prompt cache
+    (billed at a discount)."""
+
     input_tokens: int
     output_tokens: int
+    cached_input_tokens: int = 0
 
     @property
     def total_tokens(self) -> int:

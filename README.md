@@ -90,6 +90,9 @@ Every response carries `X-Request-Id`. Responses that called a provider also say
 | `X-Gateway-Model` | The provider model of the last attempt |
 | `X-Attempts` | Upstream calls made for this request |
 | `X-Fallback-Used` | `true` if a provider other than the first one was tried |
+| `X-Cost-USD` | What the request cost, e.g. `0.0000021` (non-streamed answers; see below) |
+
+Cost is the provider's token counts at the price in force when the request arrived, for the model that answered: uncached input, cached input (at its discounted price) and output. It is computed exactly, in decimal, and rounded once to a billionth of a dollar (half to even). A non-streamed answer has it in `X-Cost-USD` and in `usage.cost_usd`, as a decimal string so no client reads it as a lossy float. A stream's headers leave before its usage exists, so its cost is in the final usage chunk (with `stream_options.include_usage`) and in the access log. A stream cut short is costed on an estimate, and the log says so (`usage_estimated: true`). A model with no price is served but not costed: no header, no field. Cached prompt tokens are reported as `usage.prompt_tokens_details.cached_tokens`, as OpenAI does. Anthropic's cache writes are priced as plain input, so their cost is slightly understated.
 
 Error responses have the body `{"error": {"type", "code", "message", "request_id", "retryable"}}` and an `X-Should-Retry: true|false` header, which the OpenAI SDKs obey: they retry only errors that can succeed on retry.
 

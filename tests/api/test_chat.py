@@ -73,7 +73,13 @@ async def test_success(client: httpx2.AsyncClient, fake: FakeProvider) -> None:
             "logprobs": None,
         }
     ]
-    assert body["usage"] == {"prompt_tokens": 5, "completion_tokens": 4, "total_tokens": 9}
+    # mock-small: 5 x $0.10 + 4 x $0.40 per million tokens.
+    assert body["usage"] == {
+        "prompt_tokens": 5,
+        "completion_tokens": 4,
+        "total_tokens": 9,
+        "cost_usd": "0.0000021",
+    }
 
 
 async def test_provider_gets_the_domain_request_and_the_routed_model(

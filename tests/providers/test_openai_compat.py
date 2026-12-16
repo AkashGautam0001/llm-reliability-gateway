@@ -21,6 +21,7 @@ from gateway.domain import (
     TextPart,
     ToolCall,
     ToolSpec,
+    Usage,
 )
 from gateway.providers.openai_compat import (
     MAX_ERROR_MESSAGE_CHARS,
@@ -184,6 +185,20 @@ def test_parse_completion() -> None:
     assert result.usage.total_tokens == 4
     assert result.provider_response_id == "chatcmpl-1"
     assert result.tool_calls == ()
+
+
+def test_cached_prompt_tokens_are_read_from_the_details() -> None:
+    usage = {
+        "prompt_tokens": 2000,
+        "completion_tokens": 10,
+        "total_tokens": 2010,
+        "prompt_tokens_details": {"cached_tokens": 1536, "audio_tokens": 0},
+    }
+
+    result = parse_completion(completion(usage=usage), provider="openai")
+
+    assert result.usage == Usage(2000, 10, cached_input_tokens=1536)
+    assert parse_completion(completion(), provider="openai").usage.cached_input_tokens == 0
 
 
 def test_parse_tool_calls_with_names_we_would_never_accept_from_a_client() -> None:

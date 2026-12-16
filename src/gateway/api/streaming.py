@@ -21,6 +21,7 @@ from gateway.api.convert import to_chat_completion_chunks
 from gateway.api.errors import gateway_error_for, log_provider_error
 from gateway.api.rate_limit import settle_tokens
 from gateway.core.context import current_request_context, get_request_id
+from gateway.cost import Price, cost_or_none
 from gateway.domain import ChatChunk, ProviderError, Usage, UsageMeter
 from gateway.limits import TokenReservation
 
@@ -99,10 +100,10 @@ def _record_outcome(outcome: str) -> None:
         context.stream_outcome = outcome
 
 
-def _record_usage(usage: Usage, *, estimated: bool) -> None:
+def _record_usage(usage: Usage, *, estimated: bool, price: Price | None) -> None:
     context = current_request_context()
     if context is not None:
-        context.record_usage(usage, estimated=estimated)
+        context.record_usage(usage, estimated=estimated, cost=cost_or_none(usage, price))
 
 
 async def sse_body(
@@ -115,6 +116,7 @@ async def sse_body(
     include_usage: bool,
     meter: UsageMeter,
     reservation: TokenReservation | None = None,
+    price: Price | None = None,
 ) -> AsyncIterator[bytes]:
     """The response body: one event per wire chunk, then ``[DONE]``.
 
@@ -126,7 +128,9 @@ async def sse_body(
 
     ``meter`` sees every chunk, so ``finally`` can record the usage however the stream
     ends: the provider's count, or an estimate if it never came. The same count settles
-    the request's tokens-per-minute ``reservation``.
+    the request's tokens-per-minute ``reservation``, and is costed at ``price``: in the
+    usage chunk (when the client asked for it) and on the request context, for the log.
+    A stream cut short is costed on the estimate, and the log says so.
     """
     # Like OpenAI: with include_usage, every chunk has "usage" (null until the last);
     # without it, the key is absent and the usage chunk is not sent at all.
@@ -138,8 +142,9 @@ async def sse_body(
             meter.observe(chunk)  # before the usage is stripped below
             if not include_usage and chunk.usage is not None:
                 chunk = replace(chunk, usage=None)
+            cost = None if chunk.usage is None else cost_or_none(chunk.usage, price)
             for wire_chunk in to_chat_completion_chunks(
-                chunk, id=id, created=created, model=model, first=is_first
+                chunk, id=id, created=created, model=model, first=is_first, cost=cost
             ):
                 yield sse_event(wire_chunk.model_dump_json(exclude=exclude))
             is_first = False
@@ -156,7 +161,7 @@ async def sse_body(
     finally:
         # Every exit passes here: completed, error event, or cancelled.
         usage, estimated = meter.settle()
-        _record_usage(usage, estimated=estimated)
+        _record_usage(usage, estimated=estimated, price=price)
         try:
             await _close(chunks)
         finally:

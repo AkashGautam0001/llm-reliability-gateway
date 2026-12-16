@@ -339,6 +339,7 @@ async def test_cached_tokens_count_as_input_and_thinking_is_not_relayed() -> Non
     result = await call(Replay(ANTHROPIC / "responses" / "cached_thinking.json"))
 
     assert result.usage.input_tokens == 20 + 1000 + 3000  # OpenAI's meaning: all of it
+    assert result.usage.cached_input_tokens == 3000  # the cache reads: billed at a discount
     assert result.usage.output_tokens == 25
     assert result.content == "Paris. It has been the capital since 987."
 

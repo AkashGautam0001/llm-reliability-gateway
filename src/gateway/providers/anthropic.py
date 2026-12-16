@@ -267,6 +267,8 @@ def parse_message(content: bytes, *, provider: str) -> ChatResult:
     usage = message.usage
     # Anthropic's input_tokens leaves out cached tokens; OpenAI's prompt_tokens includes
     # them. Normalise to "everything the model read", so cost accounting sees one meaning.
+    # Cache reads are the discounted part. Cache writes are priced as plain input here
+    # (Anthropic charges a premium for them), so their cost is slightly understated.
     input_tokens = (
         usage.input_tokens
         + (usage.cache_creation_input_tokens or 0)
@@ -276,7 +278,7 @@ def parse_message(content: bytes, *, provider: str) -> ChatResult:
         model=message.model,
         content="".join(texts) if texts else None,
         finish_reason=finish_reason,
-        usage=Usage(input_tokens, usage.output_tokens),
+        usage=Usage(input_tokens, usage.output_tokens, usage.cache_read_input_tokens or 0),
         tool_calls=tuple(tool_calls),
         provider_response_id=message.id,
     )
@@ -327,6 +329,7 @@ async def stream_chunks(
 
     tool_index: dict[int, int] = {}  # Anthropic block index -> OpenAI tool-call index
     input_tokens = 0
+    cached_tokens = 0
     output_tokens = 0
     finished = False  # message_delta, with the stop reason, was seen
 
@@ -346,6 +349,7 @@ async def stream_chunks(
                         "cache_read_input_tokens",
                     )
                 )
+                cached_tokens = usage.get("cache_read_input_tokens") or 0
                 output_tokens = usage.get("output_tokens") or 0
             case {"type": "content_block_start", "index": int(index), "content_block": dict(block)}:
                 match block:
@@ -389,7 +393,7 @@ async def stream_chunks(
             case {"type": "message_stop"}:
                 if not finished:
                     raise malformed("The stream ended without a stop_reason.")
-                yield ChatChunk(usage=Usage(input_tokens, output_tokens))
+                yield ChatChunk(usage=Usage(input_tokens, output_tokens, cached_tokens))
                 return
             case {"type": "error", "error": dict(error)}:
                 category = _STREAM_ERRORS.get(str(error.get("type")), ErrorCategory.SERVER)

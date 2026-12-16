@@ -1,6 +1,6 @@
 """``POST /v1/chat/completions``: the OpenAI-compatible chat endpoint."""
 
-import time
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response, StreamingResponse
@@ -9,6 +9,7 @@ from gateway.api.convert import to_chat_completion, to_domain
 from gateway.api.dependencies import (
     DeadlineDep,
     ExecutorDep,
+    PricesDep,
     PrincipalDep,
     RequestContextDep,
     RouterDep,
@@ -24,7 +25,9 @@ from gateway.api.streaming import (
     sse_body,
 )
 from gateway.core.ids import new_completion_id
+from gateway.cost import Price, PriceTable, cost_or_none
 from gateway.domain import UsageMeter
+from gateway.routing.config import Candidate
 from gateway.schemas.chat import ChatCompletion
 
 router = APIRouter(tags=["chat"])
@@ -47,6 +50,7 @@ async def create_chat_completion(
     executor: ExecutorDep,
     context: RequestContextDep,
     deadline: DeadlineDep,
+    prices: PricesDep,
 ) -> ChatCompletion | Response:
     """Create a chat completion.
 
@@ -65,13 +69,19 @@ async def create_chat_completion(
 
     Tokens per minute are reserved once the candidates are known and settled however the
     call ends: to the provider's count, to the stream's estimate, or to zero on failure.
+
+    The cost is the usage at the price of the candidate that answered, as in force when
+    the request arrived: in ``X-Cost-USD`` and ``usage.cost_usd`` for a JSON answer; in
+    the final usage chunk (if asked for) and the access log for a stream.
     """
     principal.scopes.require_alias(body.model)
     request = to_domain(body)
     candidates = routes.candidates(request.model, request, streaming=body.stream)
     # Tokens per minute: reserved on an estimate now, settled to the real count after.
     reservation = await reserve_tokens(http_request, principal, request)
-    completion_id, created = new_completion_id(), int(time.time())
+    # One moment for the whole request: its `created` and the prices it is charged at.
+    requested_at = datetime.now(UTC)
+    completion_id, created = new_completion_id(), int(requested_at.timestamp())
     if not body.stream:
         try:
             result = await executor.complete(request, candidates, deadline)
@@ -79,8 +89,10 @@ async def create_chat_completion(
             await settle_tokens(reservation, 0)  # no answer: nothing was used
             raise
         await settle_tokens(reservation, result.usage.total_tokens)
-        context.record_usage(result.usage, estimated=False)
-        return to_chat_completion(result, id=completion_id, created=created)
+        price = _price(prices, executor.served_by or candidates[0], requested_at)
+        cost = cost_or_none(result.usage, price)
+        context.record_usage(result.usage, estimated=False, cost=cost)
+        return to_chat_completion(result, id=completion_id, created=created, cost=cost)
 
     chunks = executor.stream(request, candidates, deadline)
     # Before answering: a failure here is still an ordinary error response.
@@ -92,7 +104,8 @@ async def create_chat_completion(
     except BaseException:
         await settle_tokens(reservation, 0)
         raise
-    served_by = executor.served_by
+    # The candidate that answered; the first one if the stream was empty.
+    served_by = executor.served_by or candidates[0]
     include_usage = body.stream_options is not None and body.stream_options.include_usage
     return StreamingResponse(
         sse_body(
@@ -100,12 +113,17 @@ async def create_chat_completion(
             chunks,
             id=completion_id,
             created=created,
-            # The candidate that answered; the first one if the stream was empty.
-            model=(served_by or candidates[0]).model,
+            model=served_by.model,
             include_usage=include_usage,
             meter=UsageMeter.for_request(request),
             reservation=reservation,
+            price=_price(prices, served_by, requested_at),
         ),
         media_type=MEDIA_TYPE,
         headers=STREAM_HEADERS,
     )
+
+
+def _price(prices: PriceTable, candidate: Candidate, when: datetime) -> Price | None:
+    """The candidate's price at ``when``; None if it has none (the cost is then unknown)."""
+    return prices.price_at(candidate.provider, candidate.model, when)

@@ -5,6 +5,7 @@ becomes a ``ChatRequest``. Outbound: a ``ChatResult`` or ``ChatChunk`` becomes w
 OpenAI API would have sent.
 """
 
+from decimal import Decimal
 from typing import assert_never
 
 from gateway.domain import (
@@ -148,16 +149,22 @@ FINISH_REASONS: dict[FinishReason, wire.FinishReason] = {
 }
 
 
-def _usage(usage: Usage) -> wire.Usage:
+def _usage(usage: Usage, cost: Decimal | None) -> wire.Usage:
+    cached = usage.cached_input_tokens
     return wire.Usage(
         prompt_tokens=usage.input_tokens,
         completion_tokens=usage.output_tokens,
         total_tokens=usage.total_tokens,
+        prompt_tokens_details=wire.PromptTokensDetails(cached_tokens=cached) if cached else None,
+        cost_usd=cost,
     )
 
 
-def to_chat_completion(result: ChatResult, *, id: str, created: int) -> wire.ChatCompletion:
-    """``id`` and ``created`` are the gateway's, not the provider's."""
+def to_chat_completion(
+    result: ChatResult, *, id: str, created: int, cost: Decimal | None = None
+) -> wire.ChatCompletion:
+    """``id`` and ``created`` are the gateway's, not the provider's. ``cost`` goes in
+    ``usage.cost_usd``, when known."""
     tool_calls = [
         wire.ResponseToolCall(
             id=call.id,
@@ -173,18 +180,25 @@ def to_chat_completion(result: ChatResult, *, id: str, created: int) -> wire.Cha
         created=created,
         model=result.model,
         choices=[wire.Choice(message=message, finish_reason=FINISH_REASONS[result.finish_reason])],
-        usage=_usage(result.usage),
+        usage=_usage(result.usage, cost),
     )
 
 
 def to_chat_completion_chunks(
-    chunk: ChatChunk, *, id: str, created: int, model: str, first: bool = False
+    chunk: ChatChunk,
+    *,
+    id: str,
+    created: int,
+    model: str,
+    first: bool = False,
+    cost: Decimal | None = None,
 ) -> list[wire.ChatCompletionChunk]:
     """Zero, one or two wire chunks for one domain chunk.
 
     OpenAI sends usage in a chunk of its own, with no choices, after the finish reason.
     Some providers report both together, so a chunk carrying both becomes two.
     ``first`` adds ``role: "assistant"`` to the delta, as OpenAI's first chunk has it.
+    ``cost`` (the cost of the chunk's usage) goes in the usage chunk's ``cost_usd``.
     """
     out: list[wire.ChatCompletionChunk] = []
     has_delta = (
@@ -222,7 +236,7 @@ def to_chat_completion_chunks(
     if chunk.usage is not None:
         out.append(
             wire.ChatCompletionChunk(
-                id=id, created=created, model=model, choices=[], usage=_usage(chunk.usage)
+                id=id, created=created, model=model, choices=[], usage=_usage(chunk.usage, cost)
             )
         )
     return out

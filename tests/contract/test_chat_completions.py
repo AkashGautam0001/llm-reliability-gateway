@@ -347,7 +347,9 @@ async def test_success_body(client: httpx2.AsyncClient) -> None:
     assert choice["message"]["role"] == "assistant"
     assert isinstance(choice["message"]["content"], str)
     usage = body["usage"]
-    assert set(usage) == {"prompt_tokens", "completion_tokens", "total_tokens"}
+    # OpenAI's three counts, plus the gateway's cost (the mock is priced).
+    assert set(usage) == {"prompt_tokens", "completion_tokens", "total_tokens", "cost_usd"}
+    assert response.headers["x-cost-usd"] == usage["cost_usd"]
     assert usage["total_tokens"] == usage["prompt_tokens"] + usage["completion_tokens"]
 
 

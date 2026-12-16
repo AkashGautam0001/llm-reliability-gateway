@@ -9,9 +9,11 @@ access-log line when the response starts.
 import math
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from decimal import Decimal
 
 from gateway.auth.principal import Principal
 from gateway.core.deadline import Deadline
+from gateway.cost import format_usd
 from gateway.domain import Usage
 
 REQUEST_ID_HEADER = "x-request-id"
@@ -19,6 +21,7 @@ PROVIDER_HEADER = "x-gateway-provider"
 MODEL_HEADER = "x-gateway-model"
 ATTEMPTS_HEADER = "x-attempts"
 FALLBACK_HEADER = "x-fallback-used"
+COST_HEADER = "x-cost-usd"
 # Where a key stands against its limits. The plain names are for requests per minute;
 # the ``-tokens`` ones for tokens per minute. Reset is whole seconds until full again.
 RATE_LIMIT_HEADERS = ("x-ratelimit-limit", "x-ratelimit-remaining", "x-ratelimit-reset")
@@ -108,6 +111,9 @@ class RequestContext:
     # answer was received at all.
     usage: Usage | None = None
     usage_estimated: bool = False
+    # What the usage cost, in USD, at the price in force when the request was made (an
+    # estimate when the usage is). None: no usage, or no price for the model that served.
+    cost_usd: Decimal | None = None
     # Set once by the ``request_deadline`` dependency. On the context so that code deep
     # in the call path (the executor, an adapter) can ask how much time is left without
     # every function in between passing it along.
@@ -143,9 +149,10 @@ class RequestContext:
         if self._first_candidate is None:
             self._first_candidate = (provider, model)
 
-    def record_usage(self, usage: Usage, *, estimated: bool) -> None:
+    def record_usage(self, usage: Usage, *, estimated: bool, cost: Decimal | None = None) -> None:
         self.usage = usage
         self.usage_estimated = estimated
+        self.cost_usd = cost
 
     def response_headers(self) -> dict[str, str]:
         headers = {REQUEST_ID_HEADER: self.request_id}
@@ -156,6 +163,10 @@ class RequestContext:
             headers[PROVIDER_HEADER] = self.provider
         if self.model is not None:
             headers[MODEL_HEADER] = self.model
+        # Known before the response starts only when it isn't streamed: a stream's cost
+        # is in its final usage chunk and the log instead.
+        if self.cost_usd is not None:
+            headers[COST_HEADER] = format_usd(self.cost_usd)
         if self.request_limit is not None:
             headers |= self.request_limit.headers()
         if self.token_limit is not None:
@@ -187,6 +198,10 @@ class RequestContext:
             fields["input_tokens"] = self.usage.input_tokens
             fields["output_tokens"] = self.usage.output_tokens
             fields["usage_estimated"] = self.usage_estimated
+            if self.usage.cached_input_tokens:
+                fields["cached_input_tokens"] = self.usage.cached_input_tokens
+        if self.cost_usd is not None:
+            fields["cost_usd"] = format_usd(self.cost_usd)
         return fields
 
 

@@ -104,7 +104,12 @@ async def test_usage_only_when_asked(client: httpx2.AsyncClient, fake: FakeProvi
     body = chunks(response)
     assert all(c["usage"] is None for c in body[:-1])  # like OpenAI: null until the end
     assert body[-1]["choices"] == []
-    assert body[-1]["usage"] == {"prompt_tokens": 5, "completion_tokens": 4, "total_tokens": 9}
+    assert body[-1]["usage"] == {
+        "prompt_tokens": 5,
+        "completion_tokens": 4,
+        "total_tokens": 9,
+        "cost_usd": "0.0000021",  # the gateway's: mock-small's price
+    }
 
 
 async def test_tool_call_deltas_are_relayed(client: httpx2.AsyncClient, fake: FakeProvider) -> None:

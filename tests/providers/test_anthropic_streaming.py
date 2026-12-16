@@ -101,7 +101,7 @@ async def test_text() -> None:
     assert chunks[0] == ChatChunk(content="Hello")  # the empty opener and pings: nothing
     assert chunks[-2] == ChatChunk(finish_reason=FinishReason.STOP)
     # input 4 + 15 cached (from message_start), output 8 (from message_delta)
-    assert chunks[-1] == ChatChunk(usage=Usage(19, 8))
+    assert chunks[-1] == ChatChunk(usage=Usage(19, 8, cached_input_tokens=15))
     assert all(c.usage is None for c in chunks[:-1])
 
 
