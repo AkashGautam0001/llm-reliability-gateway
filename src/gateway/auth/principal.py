@@ -5,6 +5,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Final
 
+from gateway.core.budgets import Budget
 from gateway.core.errors import AliasNotAllowedError
 
 # In a key's alias list: every alias, including ones added to the routing config later.
@@ -56,3 +57,6 @@ class Principal:
     scopes: Scopes = Scopes()
     # This key's requests per minute; None means the gateway's configured default.
     rpm_limit: int | None = None
+    # The spending budgets its requests count against (its own and its tenant's); none
+    # means spending is unlimited.
+    budgets: tuple[Budget, ...] = ()

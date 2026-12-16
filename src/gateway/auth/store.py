@@ -8,7 +8,8 @@ from typing import Protocol
 from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from gateway.db import ApiKey, Tenant
+from gateway.core.budgets import Budget, BudgetScope
+from gateway.db import ApiKey, SpendingBudget, Tenant
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,6 +26,8 @@ class StoredKey:
     aliases: frozenset[str] = frozenset()
     is_admin: bool = False
     rpm_limit: int | None = None
+    # Every budget the key's requests count against: its own and its tenant's.
+    budgets: tuple[Budget, ...] = ()
 
 
 class KeyStore(Protocol):
@@ -49,9 +52,10 @@ class SqlKeyStore:
         )
         async with self._sessions() as session:
             row = (await session.execute(query)).one_or_none()
-        if row is None:
-            return None
-        key, tenant_name = row
+            if row is None:
+                return None
+            key, tenant_name = row
+            budgets = await self._budgets(session, key)
         return StoredKey(
             key_id=key.id,
             prefix=key.prefix,
@@ -63,6 +67,30 @@ class SqlKeyStore:
             aliases=frozenset(key.aliases),
             is_admin=key.is_admin,
             rpm_limit=key.rpm_limit,
+            budgets=budgets,
+        )
+
+    @staticmethod
+    async def _budgets(session: AsyncSession, key: ApiKey) -> tuple[Budget, ...]:
+        """The tenant's budgets and the key's own: one query on the tenant_id index.
+
+        Loaded with the key, so they are cached with it: a request pays nothing extra
+        for them, and a changed budget takes effect within the auth cache's TTL.
+        """
+        query = (
+            select(SpendingBudget)
+            .where(SpendingBudget.tenant_id == key.tenant_id)
+            .where(or_(SpendingBudget.key_id.is_(None), SpendingBudget.key_id == key.id))
+            .order_by(SpendingBudget.scope, SpendingBudget.period)
+        )
+        return tuple(
+            Budget(
+                scope=row.scope,
+                scope_id=row.tenant_id if row.scope is BudgetScope.TENANT else key.id,
+                period=row.period,
+                limit_usd=row.limit_usd,
+            )
+            for row in await session.scalars(query)
         )
 
     async def touch(self, key_id: uuid.UUID, at: datetime) -> None:

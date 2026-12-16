@@ -11,6 +11,7 @@ from pydantic import SecretStr
 from gateway.auth.keys import generate_api_key, hash_api_key
 from gateway.auth.principal import ALL_ALIASES
 from gateway.auth.store import StoredKey
+from gateway.core.budgets import Budget
 from gateway.domain import (
     ChatChunk,
     ChatRequest,
@@ -133,6 +134,7 @@ class FakeKeyStore:
         aliases: frozenset[str] = frozenset({ALL_ALIASES}),
         is_admin: bool = False,
         rpm_limit: int | None = None,
+        budgets: tuple[Budget, ...] = (),
     ) -> tuple[str, StoredKey]:
         """Create a key the way the CLI will: return the plain key and the stored row."""
         key = generate_api_key(env)
@@ -147,6 +149,7 @@ class FakeKeyStore:
             aliases=aliases,
             is_admin=is_admin,
             rpm_limit=rpm_limit,
+            budgets=budgets,
         )
         self.rows[key.prefix] = row
         return key.plaintext(), row

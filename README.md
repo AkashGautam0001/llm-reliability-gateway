@@ -62,6 +62,19 @@ docker compose exec gateway gateway keys list                                   
 
 `keys create` prints the new key to stdout, once. Only its HMAC is stored, so a lost key can't be recovered, only replaced. Messages go to stderr, so `KEY=$(gateway keys create ...)` captures just the key. A key must be granted something (an alias, `--all-aliases` or `--admin`). Every create and revoke is written to the `audit_log` table in the same transaction, with the acting user (`--actor`, by default `cli:<your user name>`).
 
+### Budgets
+
+A budget caps what a tenant (all its keys together) or one key may spend, in USD, per UTC day (resetting at 00:00 UTC) or calendar month:
+
+```bash
+gateway budgets set --tenant acme --period monthly --limit-usd 500                    # the whole tenant
+gateway budgets set --tenant acme --key 3f9a1c0b7d2e --period daily --limit-usd 25    # one key
+gateway budgets list --tenant acme
+gateway budgets remove --tenant acme --period monthly
+```
+
+Each tenant, and each key, has at most one budget per period; `set` again changes the limit. A request counts against every budget that covers it, its key's and its tenant's. Limits are exact to a billionth of a dollar (stored as `NUMERIC(18, 9)`). Budgets are loaded with the key and cached with it, so a change applies within `GATEWAY_AUTH__CACHE_TTL_S`. Every change is in the `audit_log`, with the previous limit. A key or tenant with no budget is unlimited.
+
 ### Rate limits
 
 Each key may make a number of chat requests per minute: its own `--rpm`, or `GATEWAY_RATE_LIMIT__DEFAULT_RPM` (600) if it has none. A key can send its whole minute's allowance at once, then refills evenly (a token bucket). Past that, the answer is `429 rate_limited` with `Retry-After` in seconds, before anything is sent upstream. The OpenAI SDKs wait and retry on their own.

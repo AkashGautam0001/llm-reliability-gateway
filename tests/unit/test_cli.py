@@ -22,9 +22,10 @@ def test_help_lists_the_command_groups() -> None:
     assert code == 0
     assert "tenants" in out
     assert "keys" in out
+    assert "budgets" in out
 
 
-@pytest.mark.parametrize("group", ["keys", "tenants"])
+@pytest.mark.parametrize("group", ["keys", "tenants", "budgets"])
 def test_a_group_without_a_command_shows_its_help(group: str) -> None:
     code, out, err = invoke(group)
 

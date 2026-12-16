@@ -1,12 +1,14 @@
 """SqlKeyStore against a real PostgreSQL."""
 
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from gateway.auth.store import SqlKeyStore
-from gateway.db import ApiKey, Tenant
+from gateway.core.budgets import Budget, BudgetPeriod, BudgetScope
+from gateway.db import ApiKey, SpendingBudget, Tenant
 
 T0 = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
 
@@ -101,3 +103,47 @@ async def test_a_new_key_has_no_scopes_by_default(
 
     assert found is not None
     assert (found.aliases, found.is_admin) == (frozenset(), False)
+
+
+async def test_find_loads_the_budgets_that_cover_the_key(
+    sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    tenant, key = await add_key(sessions)
+    async with sessions() as session:
+        other = ApiKey(tenant_id=tenant.id, name="other", prefix="ba9876543210", key_hash=bytes(32))
+        session.add(other)
+        await session.flush()
+        session.add_all(
+            [
+                SpendingBudget(
+                    tenant_id=tenant.id,
+                    scope=BudgetScope.TENANT,
+                    period=BudgetPeriod.MONTHLY,
+                    limit_usd=Decimal("100"),
+                ),
+                SpendingBudget(
+                    tenant_id=tenant.id,
+                    key_id=key.id,
+                    scope=BudgetScope.KEY,
+                    period=BudgetPeriod.DAILY,
+                    limit_usd=Decimal("0.000000001"),
+                ),
+                # Another key's budget: not this key's business.
+                SpendingBudget(
+                    tenant_id=tenant.id,
+                    key_id=other.id,
+                    scope=BudgetScope.KEY,
+                    period=BudgetPeriod.DAILY,
+                    limit_usd=Decimal("7"),
+                ),
+            ]
+        )
+        await session.commit()
+
+    found = await SqlKeyStore(sessions).find("0123456789ab")
+
+    assert found is not None
+    assert found.budgets == (
+        Budget(BudgetScope.TENANT, tenant.id, BudgetPeriod.MONTHLY, Decimal("100")),
+        Budget(BudgetScope.KEY, key.id, BudgetPeriod.DAILY, Decimal("0.000000001")),
+    )

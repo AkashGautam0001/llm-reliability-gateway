@@ -1,7 +1,7 @@
-"""Tenants and their API keys.
+"""Tenants, their API keys and their spending budgets.
 
-A tenant is the unit that owns keys and, later, budgets and usage. A key belongs to
-exactly one tenant; deleting the tenant deletes its keys.
+A tenant is the unit that owns keys, budgets and, later, usage. A key belongs to exactly
+one tenant; deleting the tenant deletes its keys and budgets.
 
 No ORM relationships between the two: with async sessions, touching an unloaded
 relationship raises instead of quietly running a query, so lookups are explicit joins.
@@ -9,11 +9,24 @@ relationship raises instead of quietly running a query, so lookups are explicit 
 
 import uuid
 from datetime import datetime
+from decimal import Decimal
+from enum import StrEnum
 
-from sqlalchemy import CheckConstraint, ForeignKey, LargeBinary, String, func, text
+from sqlalchemy import (
+    CheckConstraint,
+    Enum,
+    ForeignKey,
+    Index,
+    LargeBinary,
+    Numeric,
+    String,
+    func,
+    text,
+)
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
+from gateway.core.budgets import BudgetPeriod, BudgetScope
 from gateway.db.base import Base
 
 
@@ -87,3 +100,62 @@ class AuditLog(Base):
 
     def __repr__(self) -> str:
         return f"AuditLog(action={self.action!r}, actor={self.actor!r}, target={self.target_id!s})"
+
+
+def _db_enum[E: StrEnum](enum: type[E], name: str) -> "Enum":
+    """A native PostgreSQL enum type storing the members' values ("daily"), not their
+    Python names ("DAILY"): the values are what SQL, the CLI and the logs all use."""
+    return Enum(enum, name=name, values_callable=lambda members: [m.value for m in members])
+
+
+class SpendingBudget(Base):
+    """A cap on what a tenant, or one of its keys, may spend per UTC day or month.
+
+    ``tenant_id`` is always set, even for a key's budget: a tenant's budgets are then
+    one indexed lookup, and deleting the tenant deletes them all. ``key_id`` is set
+    exactly when the scope is ``key`` (a check constraint holds the two together).
+
+    At most one budget per scope and period. Two partial unique indexes say so: a plain
+    unique constraint on (tenant_id, key_id, period) would let any number of tenant
+    budgets through, because NULL key_ids never compare equal.
+
+    ``limit_usd`` is ``NUMERIC(18, 9)``: exact, to the nano-dollar costs are counted in,
+    up to a billion dollars.
+    """
+
+    __tablename__ = "budgets"
+    __table_args__ = (
+        CheckConstraint("limit_usd > 0", name="limit_usd_positive"),
+        CheckConstraint("(scope = 'key') = (key_id IS NOT NULL)", name="key_id_matches_scope"),
+        Index(
+            "uq_budgets_tenant_period",
+            "tenant_id",
+            "period",
+            unique=True,
+            postgresql_where=text("key_id IS NULL"),
+        ),
+        Index(
+            "uq_budgets_key_period",
+            "key_id",
+            "period",
+            unique=True,
+            postgresql_where=text("key_id IS NOT NULL"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("tenants.id", ondelete="CASCADE"), index=True
+    )
+    key_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("api_keys.id", ondelete="CASCADE"))
+    scope: Mapped[BudgetScope] = mapped_column(_db_enum(BudgetScope, "budget_scope"))
+    period: Mapped[BudgetPeriod] = mapped_column(_db_enum(BudgetPeriod, "budget_period"))
+    limit_usd: Mapped[Decimal] = mapped_column(Numeric(18, 9))
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
+
+    def __repr__(self) -> str:
+        return (
+            f"SpendingBudget(scope={self.scope.value!r}, period={self.period.value!r}, "
+            f"limit_usd={self.limit_usd}, tenant_id={self.tenant_id!s})"
+        )

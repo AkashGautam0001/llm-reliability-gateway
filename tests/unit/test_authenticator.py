@@ -2,14 +2,17 @@
 
 import asyncio
 import logging
+import uuid
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 import pytest
 from pydantic import SecretStr
 
 from gateway.auth.authenticator import EXPIRED, INVALID, MISSING, REVOKED, Authenticator
 from gateway.auth.principal import Scopes
+from gateway.core.budgets import Budget, BudgetPeriod, BudgetScope
 from gateway.core.errors import AuthenticationError
 from gateway.settings import AuthSettings
 from tests.fakes import FakeClock, FakeKeyStore
@@ -313,3 +316,14 @@ async def test_the_principal_carries_the_key_rate_limit(
 
     assert (await auth.authenticate(limited)).rpm_limit == 30
     assert (await auth.authenticate(default)).rpm_limit is None
+
+
+async def test_the_principal_carries_the_key_budgets(
+    auth: Authenticator, store: FakeKeyStore
+) -> None:
+    budgets = (Budget(BudgetScope.TENANT, uuid.uuid4(), BudgetPeriod.DAILY, Decimal("5")),)
+    capped, _ = store.issue(PEPPER, budgets=budgets)
+    unlimited, _ = store.issue(PEPPER)
+
+    assert (await auth.authenticate(capped)).budgets == budgets
+    assert (await auth.authenticate(unlimited)).budgets == ()

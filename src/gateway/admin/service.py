@@ -1,4 +1,4 @@
-"""Tenants and keys: create, revoke, list. Used by the CLI; no I/O of its own.
+"""Tenants, keys and budgets: create, change, list. Used by the CLI; no I/O of its own.
 
 Every change is written in the same transaction as its audit entry, so the audit log
 can't miss an action, nor record one that was rolled back.
@@ -9,16 +9,18 @@ import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from typing import Final
 
 from pydantic import SecretStr
-from sqlalchemy import select
+from sqlalchemy import Select, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gateway.auth.keys import ApiKeyParts, generate_api_key, hash_api_key
 from gateway.auth.principal import ALL_ALIASES
-from gateway.db import ApiKey, AuditLog, Tenant
+from gateway.core.budgets import BudgetPeriod, BudgetScope
+from gateway.db import ApiKey, AuditLog, SpendingBudget, Tenant
 from gateway.settings import Environment
 
 # A random 48-bit prefix collides almost never; when it does, we draw again.
@@ -265,4 +267,179 @@ async def list_keys(session: AsyncSession, *, tenant_name: str | None = None) ->
             rpm_limit=key.rpm_limit,
         )
         for key, tenant in rows
+    ]
+
+
+# --- budgets ----------------------------------------------------------------------------------
+
+# NUMERIC(18, 9): nine digits after the point (a nano-dollar), nine before it.
+_LIMIT_QUANTUM: Final = Decimal("0.000000001")
+_LIMIT_MAX: Final = Decimal("999999999.999999999")
+
+
+@dataclass(frozen=True, slots=True)
+class BudgetInfo:
+    """What ``budgets list`` shows, and what ``budgets set`` reports."""
+
+    tenant_name: str
+    key_prefix: str | None  # None: the tenant's budget, shared by all its keys
+    period: BudgetPeriod
+    limit_usd: Decimal
+    previous_usd: Decimal | None = None  # set only by set_budget, when it changed one
+
+    @property
+    def scope(self) -> BudgetScope:
+        return BudgetScope.TENANT if self.key_prefix is None else BudgetScope.KEY
+
+
+def parse_limit_usd(text: str) -> Decimal:
+    """A budget limit from the operator's text: a positive amount of USD, exact."""
+    try:
+        amount = Decimal(text.strip().removeprefix("$"))
+    except InvalidOperation:
+        msg = f"{text!r} is not an amount of USD (e.g. 25 or 0.50)"
+        raise AdminError(msg) from None
+    if not amount.is_finite() or amount <= 0:
+        msg = "the limit must be a positive amount of USD"
+        raise AdminError(msg)
+    if amount > _LIMIT_MAX:
+        msg = f"the limit must be at most {_LIMIT_MAX:.0f} USD"
+        raise AdminError(msg)
+    if amount != amount.quantize(_LIMIT_QUANTUM):
+        msg = "the limit can't be finer than a billionth of a dollar"
+        raise AdminError(msg)
+    return amount
+
+
+async def _key_of(session: AsyncSession, tenant: Tenant, prefix: str) -> ApiKey:
+    if not _PREFIX.fullmatch(prefix):
+        msg = f"{prefix!r} is not a key prefix (12 hex characters, e.g. from 'keys list')"
+        raise AdminError(msg)
+    key = await session.scalar(
+        select(ApiKey).where(ApiKey.prefix == prefix, ApiKey.tenant_id == tenant.id)
+    )
+    if key is None:  # the same answer whether it doesn't exist or is another tenant's
+        msg = f"tenant {tenant.name!r} has no key with prefix {prefix!r}"
+        raise AdminError(msg)
+    return key
+
+
+def _budget_query(
+    tenant: Tenant, key: ApiKey | None, period: BudgetPeriod
+) -> Select[SpendingBudget]:
+    query = select(SpendingBudget).where(
+        SpendingBudget.tenant_id == tenant.id, SpendingBudget.period == period
+    )
+    if key is None:
+        return query.where(SpendingBudget.key_id.is_(None))
+    return query.where(SpendingBudget.key_id == key.id)
+
+
+async def set_budget(
+    session: AsyncSession,
+    *,
+    tenant_name: str,
+    key_prefix: str | None = None,
+    period: BudgetPeriod,
+    limit_usd: Decimal,
+    actor: str,
+) -> BudgetInfo:
+    """Create the budget for this scope and period, or change its limit.
+
+    Without ``key_prefix``, it caps the whole tenant; with one, that key alone (which
+    must be the tenant's). Gateways apply it within their auth cache TTL.
+    """
+    limit_usd = parse_limit_usd(str(limit_usd))
+    tenant = await _tenant(session, tenant_name)
+    key = None if key_prefix is None else await _key_of(session, tenant, key_prefix)
+    # FOR UPDATE: two operators changing the same budget at once apply one after the other.
+    budget = await session.scalar(_budget_query(tenant, key, period).with_for_update())
+    previous = None if budget is None else budget.limit_usd
+    if budget is None:
+        budget = SpendingBudget(
+            tenant_id=tenant.id,
+            key_id=None if key is None else key.id,
+            scope=BudgetScope.TENANT if key is None else BudgetScope.KEY,
+            period=period,
+            limit_usd=limit_usd,
+        )
+        session.add(budget)
+    else:
+        budget.limit_usd = limit_usd
+    try:
+        await session.flush()
+    except IntegrityError:  # created by someone else between our read and our insert
+        await session.rollback()
+        msg = "the budget was changed concurrently; try again"
+        raise AdminError(msg) from None
+    _audit(
+        session,
+        actor=actor,
+        action="budget.set",
+        tenant_id=tenant.id,
+        target_id=budget.id,
+        details={
+            "scope": budget.scope.value,
+            "key_prefix": key_prefix,
+            "period": period.value,
+            "limit_usd": str(limit_usd),
+            "previous_usd": None if previous is None else str(previous),
+        },
+    )
+    await session.commit()
+    return BudgetInfo(tenant.name, key_prefix, period, limit_usd, previous)
+
+
+async def remove_budget(
+    session: AsyncSession,
+    *,
+    tenant_name: str,
+    key_prefix: str | None = None,
+    period: BudgetPeriod,
+    actor: str,
+) -> BudgetInfo:
+    """Remove a budget: spending in that scope and period is then unlimited."""
+    tenant = await _tenant(session, tenant_name)
+    key = None if key_prefix is None else await _key_of(session, tenant, key_prefix)
+    budget = await session.scalar(_budget_query(tenant, key, period).with_for_update())
+    if budget is None:
+        whose = f"key {key_prefix}" if key_prefix else f"tenant {tenant.name!r}"
+        msg = f"{whose} has no {period.value} budget"
+        raise AdminError(msg)
+    removed = BudgetInfo(tenant.name, key_prefix, period, budget.limit_usd)
+    await session.delete(budget)
+    _audit(
+        session,
+        actor=actor,
+        action="budget.remove",
+        tenant_id=tenant.id,
+        target_id=budget.id,
+        details={
+            "scope": budget.scope.value,
+            "key_prefix": key_prefix,
+            "period": period.value,
+            "limit_usd": str(budget.limit_usd),
+        },
+    )
+    await session.commit()
+    return removed
+
+
+async def list_budgets(
+    session: AsyncSession, *, tenant_name: str | None = None
+) -> list[BudgetInfo]:
+    """Budgets, tenant budgets before key budgets, daily before monthly."""
+    query = (
+        select(SpendingBudget, Tenant.name, ApiKey.prefix)
+        .join(Tenant, SpendingBudget.tenant_id == Tenant.id)
+        .outerjoin(ApiKey, SpendingBudget.key_id == ApiKey.id)
+        .order_by(Tenant.name, SpendingBudget.scope, ApiKey.prefix, SpendingBudget.period)
+    )
+    if tenant_name is not None:
+        await _tenant(session, tenant_name)  # an unknown tenant is an error, not "none"
+        query = query.where(Tenant.name == tenant_name)
+    rows = (await session.execute(query)).all()
+    return [
+        BudgetInfo(tenant, prefix, budget.period, budget.limit_usd)
+        for budget, tenant, prefix in rows
     ]

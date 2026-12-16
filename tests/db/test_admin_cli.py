@@ -7,10 +7,11 @@ import asyncio
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import false, select, text
 from typer.testing import CliRunner
 
 from gateway import cli
@@ -19,8 +20,9 @@ from gateway.auth.authenticator import REVOKED, Authenticator
 from gateway.auth.keys import ApiKeyParts, hash_api_key, parse_api_key
 from gateway.auth.principal import Scopes
 from gateway.auth.store import SqlKeyStore
+from gateway.core.budgets import Budget, BudgetPeriod, BudgetScope
 from gateway.core.errors import AuthenticationError
-from gateway.db import Base, create_session_factory
+from gateway.db import Base, SpendingBudget, create_session_factory
 from gateway.settings import get_settings
 from tests.db.conftest import engine_for
 
@@ -349,3 +351,216 @@ def test_list_shows_expired_keys_as_expired(database: str, acme: uuid.UUID) -> N
     assert (
         next(line for line in out.splitlines() if line.startswith(prefix)).split()[3] == "expired"
     )
+
+
+# --- budgets ----------------------------------------------------------------------------------
+
+
+def budgets_cmd(*args: str) -> tuple[int, str, str]:
+    return gateway("budgets", *args)
+
+
+def prefix_of(plain: str) -> str:
+    return parse_api_key(plain).prefix
+
+
+def test_set_a_tenant_budget(database: str, acme: uuid.UUID) -> None:
+    code, out, err = budgets_cmd(
+        "set", "--tenant", "acme", "--period", "monthly", "--limit-usd", "500"
+    )
+
+    assert code == 0, err
+    assert out == ""
+    assert "500 USD monthly" in err
+    assert sql(
+        database, "SELECT tenant_id, key_id, scope::text, period::text, limit_usd FROM budgets"
+    ) == [(acme, None, "tenant", "monthly", Decimal("500.000000000"))]
+    [(action, actor, tenant_id, target_id, details)] = audit(database)[1:]
+    [(budget_id,)] = sql(database, "SELECT id FROM budgets")
+    assert (action, actor, tenant_id, target_id) == ("budget.set", "cli:tester", acme, budget_id)
+    assert details == {
+        "scope": "tenant",
+        "key_prefix": None,
+        "period": "monthly",
+        "limit_usd": "500",
+        "previous_usd": None,
+    }
+
+
+def test_setting_again_changes_the_limit_and_audits_the_old_one(
+    database: str, acme: uuid.UUID
+) -> None:
+    budgets_cmd("set", "--tenant", "acme", "--period", "daily", "--limit-usd", "10")
+
+    code, _, err = budgets_cmd(
+        "set", "--tenant", "acme", "--period", "daily", "--limit-usd", "12.5"
+    )
+
+    assert code == 0, err
+    assert "(was 10.000000000)" in err
+    assert sql(database, "SELECT limit_usd FROM budgets") == [(Decimal("12.5"),)]
+    assert audit(database)[-1][4]["previous_usd"] == "10.000000000"
+
+
+def test_set_a_key_budget(database: str, acme: uuid.UUID) -> None:
+    prefix = prefix_of(create_key("--all-aliases"))
+
+    code, _, err = budgets_cmd(
+        "set", "--tenant", "acme", "--key", prefix, "--period", "daily", "--limit-usd", "0.25"
+    )
+
+    assert code == 0, err
+    assert f"key {prefix}" in err
+    [(scope, key_id)] = sql(database, "SELECT scope::text, key_id FROM budgets")
+    assert scope == "key"
+    assert sql(database, "SELECT id FROM api_keys") == [(key_id,)]
+
+
+def test_a_tenant_and_each_key_have_one_budget_per_period(database: str, acme: uuid.UUID) -> None:
+    prefix = prefix_of(create_key("--all-aliases"))
+    for args in (
+        ("--period", "daily", "--limit-usd", "10"),
+        ("--period", "monthly", "--limit-usd", "100"),
+        ("--key", prefix, "--period", "daily", "--limit-usd", "1"),
+        ("--key", prefix, "--period", "daily", "--limit-usd", "2"),  # replaces the line above
+    ):
+        assert budgets_cmd("set", "--tenant", "acme", *args)[0] == 0
+
+    assert sql(database, "SELECT count(*) FROM budgets") == [(3,)]
+
+
+def test_another_tenants_key_is_refused_like_an_unknown_one(database: str, acme: uuid.UUID) -> None:
+    gateway("tenants", "create", "globex")
+    theirs = prefix_of(create_key("--all-aliases", tenant="globex"))
+
+    code, out, err = budgets_cmd(
+        "set", "--tenant", "acme", "--key", theirs, "--period", "daily", "--limit-usd", "1"
+    )
+
+    assert code == 1
+    assert out == ""
+    assert f"tenant 'acme' has no key with prefix '{theirs}'" in err
+    assert sql(database, "SELECT count(*) FROM budgets") == [(0,)]
+
+
+@pytest.mark.parametrize(
+    ("args", "problem"),
+    [
+        (("--tenant", "nobody"), "no tenant named 'nobody'"),
+        (("--tenant", "acme", "--key", "not-a-prefix"), "is not a key prefix"),
+        (("--tenant", "acme", "--key", "0123456789ab"), "has no key with prefix"),
+    ],
+)
+def test_unknown_targets_are_refused(
+    database: str, acme: uuid.UUID, args: tuple[str, ...], problem: str
+) -> None:
+    code, _, err = budgets_cmd("set", *args, "--period", "daily", "--limit-usd", "1")
+
+    assert code == 1
+    assert problem in err
+    assert len(audit(database)) == 1  # the tenant's creation only
+
+
+def test_list_budgets(database: str, acme: uuid.UUID) -> None:
+    prefix = prefix_of(create_key("--all-aliases"))
+    budgets_cmd("set", "--tenant", "acme", "--key", prefix, "--period", "daily", "--limit-usd", "1")
+    budgets_cmd("set", "--tenant", "acme", "--period", "monthly", "--limit-usd", "250")
+
+    result = runner.invoke(cli.app, ["budgets", "list", "--tenant", "acme"])
+    code, out = result.exit_code, result.stdout
+
+    assert code == 0
+    assert [line.split() for line in out.splitlines()] == [
+        ["TENANT", "SCOPE", "KEY", "PERIOD", "LIMIT", "USD"],
+        ["acme", "tenant", "-", "monthly", "250.000000000"],
+        ["acme", "key", prefix, "daily", "1.000000000"],
+    ]
+
+
+def test_list_with_no_budgets(database: str, acme: uuid.UUID) -> None:
+    result = runner.invoke(cli.app, ["budgets", "list"])
+    code, out, err = result.exit_code, result.stdout, result.stderr
+
+    assert code == 0
+    assert out == ""
+    assert "unlimited" in err
+
+
+def test_remove_a_budget(database: str, acme: uuid.UUID) -> None:
+    budgets_cmd("set", "--tenant", "acme", "--period", "daily", "--limit-usd", "10")
+
+    code, _, err = budgets_cmd("remove", "--tenant", "acme", "--period", "daily")
+
+    assert code == 0, err
+    assert "Removed the daily budget" in err
+    assert sql(database, "SELECT count(*) FROM budgets") == [(0,)]
+    assert audit(database)[-1][0] == "budget.remove"
+
+
+def test_removing_a_missing_budget_is_refused(database: str, acme: uuid.UUID) -> None:
+    code, _, err = budgets_cmd("remove", "--tenant", "acme", "--period", "monthly")
+
+    assert code == 1
+    assert "tenant 'acme' has no monthly budget" in err
+
+
+def test_the_database_holds_scope_and_key_together(database: str, acme: uuid.UUID) -> None:
+    insert = (
+        "INSERT INTO budgets (id, tenant_id, key_id, scope, period, limit_usd) "
+        "VALUES (:id, :tenant, NULL, CAST(:scope AS budget_scope), 'daily', :limit)"
+    )
+    with pytest.raises(Exception, match="ck_budgets_key_id_matches_scope"):
+        sql(database, insert, id=uuid.uuid4(), tenant=acme, scope="key", limit=1)
+    with pytest.raises(Exception, match="ck_budgets_limit_usd_positive"):
+        sql(database, insert, id=uuid.uuid4(), tenant=acme, scope="tenant", limit=0)
+    sql(database, insert, id=uuid.uuid4(), tenant=acme, scope="tenant", limit=1)
+    with pytest.raises(Exception, match="uq_budgets_tenant_period"):
+        sql(database, insert, id=uuid.uuid4(), tenant=acme, scope="tenant", limit=2)
+
+
+def test_budgets_go_when_their_key_or_tenant_does(database: str, acme: uuid.UUID) -> None:
+    prefix = prefix_of(create_key("--all-aliases"))
+    budgets_cmd("set", "--tenant", "acme", "--key", prefix, "--period", "daily", "--limit-usd", "1")
+    budgets_cmd("set", "--tenant", "acme", "--period", "daily", "--limit-usd", "5")
+
+    sql(database, "DELETE FROM api_keys")
+    assert sql(database, "SELECT scope::text FROM budgets") == [("tenant",)]
+    sql(database, "DELETE FROM tenants")
+    assert sql(database, "SELECT count(*) FROM budgets") == [(0,)]
+
+
+def test_a_key_carries_its_own_and_its_tenants_budgets(database: str, acme: uuid.UUID) -> None:
+    mine, other = create_key("--all-aliases"), create_key("--all-aliases")
+    budgets_cmd("set", "--tenant", "acme", "--period", "monthly", "--limit-usd", "100")
+    budgets_cmd(
+        "set", "--tenant", "acme", "--key", prefix_of(mine), "--period", "daily", "--limit-usd", "2"
+    )
+
+    principal = authenticate(database, mine)
+
+    assert principal.budgets == (
+        Budget(BudgetScope.TENANT, acme, BudgetPeriod.MONTHLY, Decimal("100")),
+        Budget(BudgetScope.KEY, principal.key_id, BudgetPeriod.DAILY, Decimal("2")),
+    )
+    # The other key shares the tenant's budget, not this key's own.
+    assert authenticate(database, other).budgets == principal.budgets[:1]
+
+
+def test_a_key_without_budgets_is_unlimited(database: str, acme: uuid.UUID) -> None:
+    assert authenticate(database, create_key("--all-aliases")).budgets == ()
+
+
+def test_a_budget_created_concurrently_is_refused_cleanly(
+    database: str, acme: uuid.UUID, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    budgets_cmd("set", "--tenant", "acme", "--period", "daily", "--limit-usd", "1")
+    # As if another operator's insert landed between our lookup and ours: the lookup
+    # sees nothing, so we insert too, and the unique index refuses the second one.
+    monkeypatch.setattr(service, "_budget_query", lambda *_: select(SpendingBudget).where(false()))
+
+    code, _, err = budgets_cmd("set", "--tenant", "acme", "--period", "daily", "--limit-usd", "2")
+
+    assert code == 1
+    assert "changed concurrently" in err
+    assert sql(database, "SELECT limit_usd FROM budgets") == [(Decimal("1"),)]
+    assert [entry[0] for entry in audit(database)] == ["tenant.create", "budget.set"]

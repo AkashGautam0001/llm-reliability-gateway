@@ -47,7 +47,7 @@ def test_upgrade_head_creates_the_schema_the_models_describe(empty_database: str
     upgrade(dsn=empty_database)
 
     tables, current, diff = inspect_db(empty_database)
-    assert tables == {"alembic_version", "tenants", "api_keys", "audit_log"}
+    assert tables == {"alembic_version", "tenants", "api_keys", "audit_log", "budgets"}
     assert current == revisions()[-1]
     # If this fails, a model changed without a migration: run `alembic revision --autogenerate`.
     assert diff == []
@@ -61,6 +61,8 @@ def test_downgrade_base_removes_everything(empty_database: str) -> None:
     tables, current, _ = inspect_db(empty_database)
     assert tables == {"alembic_version"}
     assert current is None
+    # Enum types outlive their table unless dropped: none may be left behind.
+    assert run_sql(empty_database, ("SELECT typname FROM pg_type WHERE typtype = 'e'", {})) == []
 
 
 @pytest.mark.parametrize("revision", revisions())
