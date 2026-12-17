@@ -123,7 +123,7 @@ async def sse_body(
     budget: BudgetReservation | None = None,
     price: Price | None = None,
     free: bool = False,
-    store: Callable[[ChatResult], Awaitable[None]] | None = None,
+    store: Callable[[ChatResult], Awaitable[object]] | None = None,
 ) -> AsyncIterator[bytes]:
     """The response body: one event per wire chunk, then ``[DONE]``.
 

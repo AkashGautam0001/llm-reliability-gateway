@@ -25,6 +25,7 @@ class CacheStatus(StrEnum):
     HIT = "HIT"  # answered from the cache; nothing was called upstream
     MISS = "MISS"  # eligible but not cached: called upstream, and stored if it succeeded
     BYPASS = "BYPASS"  # not eligible: the cache was neither read nor written
+    COALESCED = "COALESCED"  # a miss answered by an identical request's call, in flight
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

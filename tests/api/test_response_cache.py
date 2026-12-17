@@ -2,9 +2,11 @@
 that one tenant never sees another's answers. The cache is in memory here; the Redis one
 has its own tests (tests/unit/test_response_cache_store.py, tests/redis/)."""
 
+import asyncio
 import dataclasses
 import json
 import uuid
+from collections import Counter
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -307,3 +309,60 @@ async def test_unfinished_streams_are_never_cached(
     assert first.headers["x-cache"] == second.headers["x-cache"] == "MISS"
     assert cache.entries == {}
     assert len(provider.calls) == 2
+
+
+# --- coalescing ---------------------------------------------------------------------------
+
+
+async def test_identical_concurrent_requests_make_one_upstream_call(
+    client: httpx2.AsyncClient, provider: FakeProvider, cache: MemoryResponseCache
+) -> None:
+    provider.delay_s = 0.2  # long enough for all 50 to arrive while the first is out
+
+    responses = await asyncio.gather(*(post(client, chat()) for _ in range(50)))
+
+    assert len(provider.calls) == 1
+    statuses = Counter(r.headers["x-cache"] for r in responses)
+    assert statuses["MISS"] == 1
+    assert statuses["COALESCED"] + statuses["HIT"] == 49
+    assert statuses["COALESCED"] > 0
+    answers = {r.json()["choices"][0]["message"]["content"] for r in responses}
+    assert answers == {"Hello from the fake."}
+    costs = Counter(r.headers["x-cost-usd"] == "0" for r in responses)
+    assert costs == {True: 49, False: 1}  # only the leader's call is paid for
+
+
+async def test_a_failed_shared_call_fails_every_waiter(
+    client: httpx2.AsyncClient, provider: FakeProvider, cache: MemoryResponseCache
+) -> None:
+    provider.delay_s = 0.2
+    provider.error = ProviderError(ErrorCategory.BAD_REQUEST, "no", provider="mock", status=400)
+
+    responses = await asyncio.gather(*(client.post(URL, json=chat()) for _ in range(10)))
+
+    assert len(provider.calls) == 1
+    assert [r.status_code for r in responses] == [400] * 10
+    assert Counter(r.headers["x-cache"] for r in responses) == {"MISS": 1, "COALESCED": 9}
+    assert cache.entries == {}
+
+
+async def test_different_requests_are_not_coalesced(
+    client: httpx2.AsyncClient, provider: FakeProvider, cache: MemoryResponseCache
+) -> None:
+    provider.delay_s = 0.1
+    bodies = [chat(messages=[{"role": "user", "content": f"q{i}"}]) for i in range(5)]
+
+    responses = await asyncio.gather(*(post(client, body) for body in bodies))
+
+    assert len(provider.calls) == 5
+    assert {r.headers["x-cache"] for r in responses} == {"MISS"}
+
+
+async def test_ineligible_requests_are_not_coalesced(
+    client: httpx2.AsyncClient, provider: FakeProvider, cache: MemoryResponseCache
+) -> None:
+    provider.delay_s = 0.1
+
+    await asyncio.gather(*(post(client, chat(temperature=0.7)) for _ in range(5)))
+
+    assert len(provider.calls) == 5

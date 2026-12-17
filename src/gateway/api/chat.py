@@ -1,6 +1,6 @@
 """``POST /v1/chat/completions``: the OpenAI-compatible chat endpoint."""
 
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Iterable, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 from functools import partial
@@ -32,11 +32,13 @@ from gateway.api.streaming import (
 from gateway.cache.replay import replay_chunks
 from gateway.cache.store import CachedCompletion, CacheStatus
 from gateway.core.context import RequestContext
+from gateway.core.deadline import Deadline
 from gateway.core.ids import new_completion_id
 from gateway.cost import Price, PriceTable, cost_or_none
 from gateway.domain import ChatChunk, ChatRequest, UsageMeter
 from gateway.limits import TokenReservation
 from gateway.limits.budget import BudgetReservation
+from gateway.resilience.executor import Executor
 from gateway.routing.config import Candidate
 from gateway.schemas.chat import ChatCompletion, ChatCompletionRequest
 
@@ -120,18 +122,30 @@ async def create_chat_completion(
         raise
     completion_id, created = new_completion_id(), int(requested_at.timestamp())
     if not body.stream:
+        flight = None
+        if slot is not None:
+            call = partial(_complete_and_store, executor, request, candidates, deadline, slot)
+            flight = slot.coalesce(call)
+            if not flight.leader:
+                context.record_cache(CacheStatus.COALESCED)
         try:
-            result = await executor.complete(request, candidates, deadline)
+            if flight is None:
+                result = await executor.complete(request, candidates, deadline)
+            else:
+                result = (await flight.wait()).result
         except BaseException:
             await _release(reservation, budget)  # no answer: nothing was used
             raise
+        if flight is not None and not flight.leader:
+            # Another request's call answered this one: it paid, this one costs nothing.
+            await _release(reservation, budget)
+            context.record_usage(result.usage, estimated=False, cost=Decimal(0))
+            return to_chat_completion(result, id=completion_id, created=created, cost=Decimal(0))
         await settle_tokens(reservation, result.usage.total_tokens)
         price = _price(prices, executor.served_by or candidates[0], requested_at)
         cost = cost_or_none(result.usage, price)
         await settle_budget(budget, cost)
         context.record_usage(result.usage, estimated=False, cost=cost)
-        if slot is not None:
-            await slot.put_result((executor.served_by or candidates[0]).provider, result)
         return to_chat_completion(result, id=completion_id, created=created, cost=cost)
 
     chunks = executor.stream(request, candidates, deadline)
@@ -166,6 +180,19 @@ async def create_chat_completion(
         media_type=MEDIA_TYPE,
         headers=STREAM_HEADERS,
     )
+
+
+async def _complete_and_store(
+    executor: Executor,
+    request: ChatRequest,
+    candidates: Sequence[Candidate],
+    deadline: Deadline,
+    slot: CacheSlot,
+) -> CachedCompletion:
+    """The upstream call identical requests share: the answer, stored in the cache. Runs
+    as a task of its own, so the answer is stored even if the leader's client has left."""
+    result = await executor.complete(request, candidates, deadline)
+    return await slot.put_result((executor.served_by or candidates[0]).provider, result)
 
 
 async def _lookup(slot: CacheSlot, context: RequestContext) -> CachedCompletion | None:
