@@ -3,6 +3,7 @@ that one tenant never sees another's answers. The cache is in memory here; the R
 has its own tests (tests/unit/test_response_cache_store.py, tests/redis/)."""
 
 import dataclasses
+import json
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
@@ -12,7 +13,7 @@ import pytest
 from fastapi import FastAPI
 
 from gateway.api.dependencies import authenticate, get_providers
-from gateway.domain import ErrorCategory, ProviderError
+from gateway.domain import ChatChunk, ErrorCategory, FinishReason, ProviderError, Usage
 from gateway.settings import CacheSettings, Settings
 from tests.conftest import TEST_PRINCIPAL
 from tests.fakes import FakeProvider, MemoryResponseCache
@@ -152,15 +153,6 @@ async def test_errors_are_never_cached(
     assert len(provider.calls) == 2
 
 
-async def test_streams_dont_use_the_cache(
-    client: httpx2.AsyncClient, provider: FakeProvider, cache: MemoryResponseCache
-) -> None:
-    response = await post(client, chat(stream=True))
-
-    assert "x-cache" not in response.headers
-    assert cache.entries == {}
-
-
 async def test_one_tenant_never_gets_anothers_answer(
     app: FastAPI, client: httpx2.AsyncClient, provider: FakeProvider, cache: MemoryResponseCache
 ) -> None:
@@ -193,3 +185,125 @@ async def test_without_a_cache_there_is_no_header(
     response = await post(client, chat())
 
     assert "x-cache" not in response.headers
+
+
+# --- streams ------------------------------------------------------------------------------
+
+STREAM = {"stream": True, "stream_options": {"include_usage": True}}
+
+
+def events(response: httpx2.Response) -> list[str]:
+    return [e.removeprefix("data: ") for e in response.text.split("\n\n") if e]
+
+
+def chunks(response: httpx2.Response) -> list[dict[str, Any]]:
+    payloads = events(response)
+    assert payloads[-1] == "[DONE]"
+    return [json.loads(p) for p in payloads[:-1]]
+
+
+def shape(chunk: dict[str, Any]) -> tuple[Any, ...]:
+    """What kind of chunk this is, whatever its text: its keys and its delta's keys."""
+    choices = chunk["choices"]
+    delta = (
+        tuple(sorted(k for k, v in choices[0]["delta"].items() if v is not None)) if choices else ()
+    )
+    return tuple(sorted(chunk)), delta, choices[0]["finish_reason"] if choices else None
+
+
+def answer(response: httpx2.Response) -> dict[str, Any]:
+    """What a client assembles from the stream, less what differs on every request (id,
+    created) and the cost."""
+    parsed = chunks(response)
+    assert len({c["id"] for c in parsed}) == 1
+    usage = dict(parsed[-1]["usage"])
+    usage.pop("cost_usd")
+    return {
+        "model": {c["model"] for c in parsed},
+        "role": parsed[0]["choices"][0]["delta"]["role"],
+        "content": "".join(
+            c["choices"][0]["delta"].get("content") or "" for c in parsed if c["choices"]
+        ),
+        "finish": [c["choices"][0]["finish_reason"] for c in parsed if c["choices"]][-1],
+        "usage": usage,
+        "usage_only_last": all(c["usage"] is None for c in parsed[:-1]),
+        "shapes": {shape(c) for c in parsed},
+    }
+
+
+async def test_a_streamed_repeat_replays_the_stream(
+    client: httpx2.AsyncClient, provider: FakeProvider, cache: MemoryResponseCache
+) -> None:
+    miss = await post(client, chat(**STREAM))
+    hit = await post(client, chat(**STREAM))
+
+    assert (miss.headers["x-cache"], hit.headers["x-cache"]) == ("MISS", "HIT")
+    assert len(provider.calls) == 1
+    assert answer(hit) == answer(miss)
+    assert answer(hit)["content"] == "Hello from the fake."
+    assert {
+        k: v for k, v in miss.headers.items() if k.startswith("content-") or k == "cache-control"
+    } == {k: v for k, v in hit.headers.items() if k.startswith("content-") or k == "cache-control"}
+    assert chunks(hit)[-1]["usage"]["cost_usd"] == "0"
+
+
+async def test_a_replay_without_include_usage_has_no_usage(
+    client: httpx2.AsyncClient, provider: FakeProvider, cache: MemoryResponseCache
+) -> None:
+    await post(client, chat(stream=True))
+    hit = await post(client, chat(stream=True))
+
+    assert hit.headers["x-cache"] == "HIT"
+    assert all("usage" not in c for c in chunks(hit))
+
+
+async def test_streamed_and_plain_requests_share_answers(
+    client: httpx2.AsyncClient, provider: FakeProvider, cache: MemoryResponseCache
+) -> None:
+    await post(client, chat())
+    streamed_hit = await post(client, chat(**STREAM))
+    plain_hit = await post(client, chat())
+
+    assert streamed_hit.headers["x-cache"] == plain_hit.headers["x-cache"] == "HIT"
+    assert len(provider.calls) == 1
+    assert answer(streamed_hit)["content"] == "Hello from the fake."
+
+
+async def test_a_streamed_miss_serves_a_plain_repeat(
+    client: httpx2.AsyncClient, provider: FakeProvider, cache: MemoryResponseCache
+) -> None:
+    await post(client, chat(**STREAM))
+    hit = await post(client, chat())
+
+    assert hit.headers["x-cache"] == "HIT"
+    assert hit.json()["choices"][0]["message"]["content"] == "Hello from the fake."
+    assert hit.json()["usage"]["total_tokens"] == 9
+    assert len(provider.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "stream",
+    [
+        (
+            ChatChunk(content="Hello"),
+            ProviderError(ErrorCategory.SERVER, "cut", provider="mock", status=200),
+        ),
+        (ChatChunk(content="Hello"), ChatChunk(usage=Usage(5, 1))),
+        (ChatChunk(content="Hello"), ChatChunk(finish_reason=FinishReason.STOP)),
+    ],
+    ids=["cut-by-error", "no-finish-reason", "no-usage"],
+)
+async def test_unfinished_streams_are_never_cached(
+    client: httpx2.AsyncClient,
+    provider: FakeProvider,
+    cache: MemoryResponseCache,
+    stream: tuple[ChatChunk | ProviderError, ...],
+) -> None:
+    provider.chunks = stream
+    first = await post(client, chat(**STREAM))
+    provider.chunks = (ChatChunk(content="Again"), ChatChunk(finish_reason=FinishReason.STOP))
+    second = await post(client, chat(**STREAM))
+
+    assert first.headers["x-cache"] == second.headers["x-cache"] == "MISS"
+    assert cache.entries == {}
+    assert len(provider.calls) == 2

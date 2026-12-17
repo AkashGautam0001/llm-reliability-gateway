@@ -12,7 +12,7 @@ headers can't change. So:
 
 import asyncio
 import json
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from dataclasses import replace
 from decimal import Decimal
 
@@ -22,9 +22,10 @@ from gateway.api.budgets import settle_budget
 from gateway.api.convert import to_chat_completion_chunks
 from gateway.api.errors import gateway_error_for, log_provider_error
 from gateway.api.rate_limit import settle_tokens
+from gateway.cache.replay import StreamRecorder
 from gateway.core.context import current_request_context, get_request_id
 from gateway.cost import Price, cost_or_none
-from gateway.domain import ChatChunk, ProviderError, Usage, UsageMeter
+from gateway.domain import ChatChunk, ChatResult, ProviderError, Usage, UsageMeter
 from gateway.limits import TokenReservation
 from gateway.limits.budget import BudgetReservation
 
@@ -121,6 +122,8 @@ async def sse_body(
     reservation: TokenReservation | None = None,
     budget: BudgetReservation | None = None,
     price: Price | None = None,
+    free: bool = False,
+    store: Callable[[ChatResult], Awaitable[None]] | None = None,
 ) -> AsyncIterator[bytes]:
     """The response body: one event per wire chunk, then ``[DONE]``.
 
@@ -135,19 +138,30 @@ async def sse_body(
     the request's tokens-per-minute ``reservation``, and is costed at ``price``: in the
     usage chunk (when the client asked for it), on the request context for the log, and
     against the ``budget`` reservation. A stream cut short is costed on the estimate,
-    and the log says so.
+    and the log says so. A ``free`` stream (a cache hit) costs 0 whatever its usage.
+
+    With ``store``, a stream that completes is passed to it as one ``ChatResult`` (for
+    the cache), after ``[DONE]`` so the client doesn't wait for it. A stream that ends in
+    an error, or without a finish reason or the provider's usage, is not.
     """
     # Like OpenAI: with include_usage, every chunk has "usage" (null until the last);
     # without it, the key is absent and the usage chunk is not sent at all.
     exclude = None if include_usage else {"usage"}
     is_first = True
+    recorder = StreamRecorder() if store is not None else None
+
+    def cost_of(usage: Usage) -> Decimal | None:
+        return Decimal(0) if free else cost_or_none(usage, price)
+
     try:
         pending = [first] if first is not None else []
         async for chunk in _chain(pending, chunks):
             meter.observe(chunk)  # before the usage is stripped below
+            if recorder is not None:
+                recorder.observe(chunk)
             if not include_usage and chunk.usage is not None:
                 chunk = replace(chunk, usage=None)
-            cost = None if chunk.usage is None else cost_or_none(chunk.usage, price)
+            cost = None if chunk.usage is None else cost_of(chunk.usage)
             for wire_chunk in to_chat_completion_chunks(
                 chunk, id=id, created=created, model=model, first=is_first, cost=cost
             ):
@@ -155,6 +169,9 @@ async def sse_body(
             is_first = False
         yield DONE_EVENT
         _record_outcome("completed")
+        result = None if recorder is None else recorder.result(model)
+        if store is not None and result is not None:
+            await store(result)
     except ProviderError as exc:
         log_provider_error(exc)
         error = gateway_error_for(exc)
@@ -166,7 +183,7 @@ async def sse_body(
     finally:
         # Every exit passes here: completed, error event, or cancelled.
         usage, estimated = meter.settle()
-        cost = cost_or_none(usage, price)
+        cost = cost_of(usage)
         _record_usage(usage, estimated=estimated, cost=cost)
         try:
             await _close(chunks)

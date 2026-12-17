@@ -1,7 +1,9 @@
 """``POST /v1/chat/completions``: the OpenAI-compatible chat endpoint."""
 
+from collections.abc import AsyncIterator, Iterable
 from datetime import UTC, datetime
 from decimal import Decimal
+from functools import partial
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response, StreamingResponse
@@ -27,15 +29,16 @@ from gateway.api.streaming import (
     first_chunk,
     sse_body,
 )
+from gateway.cache.replay import replay_chunks
 from gateway.cache.store import CachedCompletion, CacheStatus
 from gateway.core.context import RequestContext
 from gateway.core.ids import new_completion_id
 from gateway.cost import Price, PriceTable, cost_or_none
-from gateway.domain import UsageMeter
+from gateway.domain import ChatChunk, ChatRequest, UsageMeter
 from gateway.limits import TokenReservation
 from gateway.limits.budget import BudgetReservation
 from gateway.routing.config import Candidate
-from gateway.schemas.chat import ChatCompletion
+from gateway.schemas.chat import ChatCompletion, ChatCompletionRequest
 
 router = APIRouter(tags=["chat"])
 
@@ -83,18 +86,19 @@ async def create_chat_completion(
     the request arrived: in ``X-Cost-USD`` and ``usage.cost_usd`` for a JSON answer; in
     the final usage chunk (if asked for) and the access log for a stream.
 
-    A non-streamed request the cache may serve (see ``gateway.cache.eligibility``) is
-    looked up before anything is reserved. A hit is answered at once, at a cost of 0; a
-    miss goes upstream, and its answer is stored once complete.
+    A request the cache may serve (see ``gateway.cache.eligibility``) is looked up
+    before anything is reserved. A hit is answered at once, at a cost of 0, and to a
+    streaming client replayed as a stream; a miss goes upstream, and its answer is stored
+    once complete, streamed or not.
     """
     principal.scopes.require_alias(body.model)
     request = to_domain(body)
     candidates = routes.candidates(request.model, request, streaming=body.stream)
-    slot = None if body.stream else cache_slot(http_request, principal, request, routes, context)
+    slot = cache_slot(http_request, principal, request, routes, context)
     if slot is not None:
-        cached = await _lookup(slot, context)
-        if cached is not None:
-            return cached
+        entry = await _lookup(slot, context)
+        if entry is not None:
+            return _from_cache(entry, body, request, context)
     # Tokens per minute: reserved on an estimate now, settled to the real count after.
     reservation = await reserve_tokens(http_request, principal, request)
     # One moment for the whole request: its `created`, the prices it is charged at and
@@ -127,8 +131,7 @@ async def create_chat_completion(
         await settle_budget(budget, cost)
         context.record_usage(result.usage, estimated=False, cost=cost)
         if slot is not None:
-            served = executor.served_by or candidates[0]
-            await slot.put(CachedCompletion(provider=served.provider, result=result))
+            await slot.put_result((executor.served_by or candidates[0]).provider, result)
         return to_chat_completion(result, id=completion_id, created=created, cost=cost)
 
     chunks = executor.stream(request, candidates, deadline)
@@ -144,6 +147,8 @@ async def create_chat_completion(
     # The candidate that answered; the first one if the stream was empty.
     served_by = executor.served_by or candidates[0]
     include_usage = body.stream_options is not None and body.stream_options.include_usage
+    # A miss is stored once the stream completes; the same answer as a plain request.
+    store = None if slot is None else partial(slot.put_result, served_by.provider)
     return StreamingResponse(
         sse_body(
             first,
@@ -156,23 +161,53 @@ async def create_chat_completion(
             reservation=reservation,
             budget=budget,
             price=_price(prices, served_by, requested_at),
+            store=store,
         ),
         media_type=MEDIA_TYPE,
         headers=STREAM_HEADERS,
     )
 
 
-async def _lookup(slot: CacheSlot, context: RequestContext) -> ChatCompletion | None:
-    """The cached answer, as a new completion costing 0; None on a miss."""
+async def _lookup(slot: CacheSlot, context: RequestContext) -> CachedCompletion | None:
+    """The cached answer, recording a hit or a miss on the context."""
     entry = await slot.get()
-    if entry is None:
-        context.record_cache(CacheStatus.MISS)
-        return None
-    context.record_cache(CacheStatus.HIT)
-    free = Decimal(0)  # nothing was called upstream
-    context.record_usage(entry.result.usage, estimated=False, cost=free)
-    created = int(datetime.now(UTC).timestamp())
-    return to_chat_completion(entry.result, id=new_completion_id(), created=created, cost=free)
+    context.record_cache(CacheStatus.MISS if entry is None else CacheStatus.HIT)
+    return entry
+
+
+def _from_cache(
+    entry: CachedCompletion,
+    body: ChatCompletionRequest,
+    request: ChatRequest,
+    context: RequestContext,
+) -> ChatCompletion | Response:
+    """A cached answer as a new completion, costing 0 (nothing was called upstream): JSON,
+    or for a streaming client the same answer replayed as a stream."""
+    completion_id, created = new_completion_id(), int(datetime.now(UTC).timestamp())
+    if not body.stream:
+        free = Decimal(0)
+        context.record_usage(entry.result.usage, estimated=False, cost=free)
+        return to_chat_completion(entry.result, id=completion_id, created=created, cost=free)
+    include_usage = body.stream_options is not None and body.stream_options.include_usage
+    return StreamingResponse(
+        sse_body(
+            None,
+            _aiter(replay_chunks(entry.result)),
+            id=completion_id,
+            created=created,
+            model=entry.result.model,
+            include_usage=include_usage,
+            meter=UsageMeter.for_request(request),
+            free=True,
+        ),
+        media_type=MEDIA_TYPE,
+        headers=STREAM_HEADERS,
+    )
+
+
+async def _aiter(chunks: Iterable[ChatChunk]) -> AsyncIterator[ChatChunk]:
+    for chunk in chunks:
+        yield chunk
 
 
 async def _release(tokens: TokenReservation | None, budget: BudgetReservation | None) -> None:

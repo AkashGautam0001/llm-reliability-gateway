@@ -15,7 +15,7 @@ from gateway.auth.principal import Principal
 from gateway.cache import CacheDirectives, bypass_reason, cache_key, resolved_model
 from gateway.cache.store import CachedCompletion, CacheStatus, ResponseCache
 from gateway.core.context import RequestContext
-from gateway.domain import ChatRequest
+from gateway.domain import ChatRequest, ChatResult
 from gateway.routing import Router
 
 
@@ -30,7 +30,9 @@ class CacheSlot:
     async def get(self) -> CachedCompletion | None:
         return await self.cache.get(self.key)
 
-    async def put(self, entry: CachedCompletion) -> None:
+    async def put_result(self, provider: str, result: ChatResult) -> None:
+        """Store ``result``, the complete answer ``provider`` gave."""
+        entry = CachedCompletion(provider=provider, result=result)
         await self.cache.put(self.key, entry, ttl_s=self.ttl_s)
 
 
