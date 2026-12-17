@@ -26,7 +26,7 @@ models:                         # what each provider model can do; every candida
     mock-large: { capabilities: [streaming, tools, json_mode, vision], context_window: 128000 }
 
 cache:                          # per alias; an alias not listed here is not cached
-  fast: { enabled: true, ttl_s: 3600 }
+  fast: { enabled: true, ttl_s: 3600 }   # allow_tools: true also caches requests with tools
 
 retry:
   max_attempts: 3               # per request, across all candidates

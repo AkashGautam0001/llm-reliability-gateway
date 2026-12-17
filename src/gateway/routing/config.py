@@ -131,6 +131,9 @@ class AliasConfig(_Config):
 class CacheConfig(_Config):
     enabled: bool = False
     ttl_s: int = Field(default=3600, ge=1, le=7 * 24 * 3600)
+    # Requests that offer tools are cached only if this is set: a tool-calling reply is
+    # usually a step in an agent loop whose world (the tools' results) may have changed.
+    allow_tools: bool = False
 
 
 # --- global ---------------------------------------------------------------------------------
