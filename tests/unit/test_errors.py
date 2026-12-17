@@ -25,6 +25,20 @@ TAXONOMY: list[tuple[type[GatewayError], int, str, str, bool]] = [
         "content_policy_violation",
         False,
     ),
+    (
+        errors.InvalidIdempotencyKeyError,
+        400,
+        "invalid_request_error",
+        "invalid_idempotency_key",
+        False,
+    ),
+    (
+        errors.IdempotencyKeyReusedError,
+        422,
+        "invalid_request_error",
+        "idempotency_key_reused",
+        False,
+    ),
     (errors.AuthenticationError, 401, "authentication_error", "invalid_api_key", False),
     (errors.PermissionDeniedError, 403, "permission_error", "permission_denied", False),
     (errors.AliasNotAllowedError, 403, "permission_error", "alias_not_allowed", False),
@@ -48,6 +62,7 @@ TAXONOMY: list[tuple[type[GatewayError], int, str, str, bool]] = [
     (errors.OverloadedError, 503, "api_error", "overloaded", True),
     (errors.UpstreamRateLimitedError, 503, "api_error", "upstream_rate_limited", True),
     (errors.BudgetUnavailableError, 503, "api_error", "budget_unavailable", True),
+    (errors.IdempotencyUnavailableError, 503, "api_error", "idempotency_unavailable", True),
     (
         errors.AllProvidersUnavailableError,
         503,

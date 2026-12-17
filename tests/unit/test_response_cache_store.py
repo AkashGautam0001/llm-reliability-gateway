@@ -1,14 +1,16 @@
-"""The Redis response cache without a Redis: how entries are encoded, and that every
-failure is a miss, never an error."""
+"""The Redis stores without a Redis: how cache entries are encoded, and how each store
+behaves when Redis is unreachable (the cache hides it, idempotency doesn't)."""
 
 from typing import Any, cast
 
 import pytest
 from pydantic import ValidationError
 from redis.asyncio import Redis
+from redis.exceptions import RedisError
 
 from gateway.cache.store import CachedCompletion, RedisResponseCache, decode, encode
 from gateway.domain import ChatResult, FinishReason, ToolCall, Usage
+from gateway.idempotency import RedisIdempotencyStore
 from gateway.redis import create_redis_client
 from gateway.settings import RedisSettings
 from tests.fakes import closed_port
@@ -75,5 +77,18 @@ async def test_redis_down_is_a_miss_and_a_lost_write() -> None:
     try:
         assert await cache.get("k") is None
         await cache.put("k", ENTRY, ttl_s=60)  # doesn't raise
+    finally:
+        await client.aclose()
+
+
+async def test_the_idempotency_store_raises_when_redis_is_down() -> None:
+    """Unlike the cache, it must not hide the failure: idempotency fails closed."""
+    client = create_redis_client(
+        RedisSettings.model_validate({"dsn": f"redis://127.0.0.1:{closed_port()}/0"})
+    )
+    store = RedisIdempotencyStore(client)
+    try:
+        with pytest.raises(RedisError):
+            await store.claim("idem:t:k", "claim", ttl_ms=1000)
     finally:
         await client.aclose()

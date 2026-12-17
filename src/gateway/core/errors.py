@@ -105,6 +105,20 @@ class InvalidDeadlineError(InvalidRequestError):
     default_message = "X-Request-Deadline must be a positive number of seconds."
 
 
+class InvalidIdempotencyKeyError(InvalidRequestError):
+    code = "invalid_idempotency_key"
+    default_message = "The Idempotency-Key header is invalid."
+
+
+class IdempotencyKeyReusedError(InvalidRequestError):
+    """The key was already used for a different request body. Retrying can't help: the
+    client must use a new key for a new request."""
+
+    status = 422
+    code = "idempotency_key_reused"
+    default_message = "This idempotency key was already used for a different request."
+
+
 class ContentPolicyError(InvalidRequestError):
     code = "content_policy_violation"
     default_message = "The provider refused this request under its content policy."
@@ -237,6 +251,14 @@ class BudgetUnavailableError(ServiceUnavailableError):
 
     code = "budget_unavailable"
     default_message = "Spending budgets can't be checked right now. Retry later."
+
+
+class IdempotencyUnavailableError(ServiceUnavailableError):
+    """The request has an idempotency key and its record can't be reached (Redis is down).
+    Fails closed: run unrecorded, a retry of it would run, and be charged, twice."""
+
+    code = "idempotency_unavailable"
+    default_message = "Idempotency keys can't be checked right now. Retry later."
 
 
 class AllProvidersUnavailableError(ServiceUnavailableError):

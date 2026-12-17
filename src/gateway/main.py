@@ -24,6 +24,7 @@ from gateway.core.clock import SYSTEM_CLOCK
 from gateway.core.logging import configure_logging, get_logger
 from gateway.cost import load_price_table, unpriced
 from gateway.db import create_db_engine, create_session_factory, ping_database
+from gateway.idempotency import RedisIdempotencyStore
 from gateway.limits import DegradingRateLimiter, LocalRateLimiter, RateLimiter
 from gateway.limits.budget import BudgetLedger
 from gateway.limits.reaper import BudgetReaper
@@ -86,6 +87,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     cache_on = settings.cache.enabled
     app.state.response_cache = RedisResponseCache(redis_client) if cache_on else None
     app.state.coalescer = Singleflight[CachedCompletion]()
+    # Idempotency-Key records; None when off (the header is then ignored).
+    idempotency_on = settings.idempotency.enabled
+    app.state.idempotency_store = RedisIdempotencyStore(redis_client) if idempotency_on else None
     # The tokenizer for token estimates (tokens per minute, budgets); None falls back to
     # a heuristic.
     tpm_on = rate_limit.enabled and rate_limit.tpm_enabled

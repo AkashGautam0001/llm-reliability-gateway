@@ -200,6 +200,20 @@ class CacheSettings(BaseModel):
     enabled: bool = True
 
 
+class IdempotencySettings(BaseModel):
+    """``Idempotency-Key`` on chat requests, recorded in Redis.
+
+    A finished request's answer is kept ``ttl_s`` (24 h): retries within it get that
+    answer back. A running request's claim lasts until its deadline plus
+    ``claim_margin_s``, so a crashed gateway can't hold a key for the whole day. If
+    Redis is down, requests with a key are refused (503): they fail closed.
+    """
+
+    enabled: bool = True
+    ttl_s: int = Field(default=24 * 3600, ge=60)
+    claim_margin_s: float = Field(default=30.0, gt=0)
+
+
 class ReadinessSettings(BaseModel):
     """The ``/readyz`` probe: each dependency check must answer within ``timeout_s``.
 
@@ -268,6 +282,7 @@ class Settings(BaseSettings):
     rate_limit: RateLimitSettings = RateLimitSettings()
     budgets: BudgetSettings = BudgetSettings()
     cache: CacheSettings = CacheSettings()
+    idempotency: IdempotencySettings = IdempotencySettings()
     auth: AuthSettings = AuthSettings()
 
     @model_validator(mode="after")

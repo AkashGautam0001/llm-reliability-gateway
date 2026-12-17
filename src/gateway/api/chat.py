@@ -19,6 +19,7 @@ from gateway.api.dependencies import (
     RequestContextDep,
     RouterDep,
 )
+from gateway.api.idempotency import claim_idempotency_key
 from gateway.api.limits import LimitedChatRequest
 from gateway.api.rate_limit import enforce_rate_limit, reserve_tokens, settle_tokens
 from gateway.api.streaming import (
@@ -29,6 +30,7 @@ from gateway.api.streaming import (
     first_chunk,
     sse_body,
 )
+from gateway.auth.principal import Principal
 from gateway.cache.replay import replay_chunks
 from gateway.cache.store import CachedCompletion, CacheStatus
 from gateway.core.context import RequestContext
@@ -39,6 +41,7 @@ from gateway.domain import ChatChunk, ChatRequest, UsageMeter
 from gateway.limits import TokenReservation
 from gateway.limits.budget import BudgetReservation
 from gateway.resilience.executor import Executor
+from gateway.routing import Router
 from gateway.routing.config import Candidate
 from gateway.schemas.chat import ChatCompletion, ChatCompletionRequest
 
@@ -63,6 +66,41 @@ async def create_chat_completion(
     context: RequestContextDep,
     deadline: DeadlineDep,
     prices: PricesDep,
+) -> ChatCompletion | Response:
+    """Create a chat completion, once per ``Idempotency-Key`` (see ``api.idempotency``).
+
+    A request with a key that already has an answer gets that answer back unchanged.
+    Otherwise it runs, and its answer is kept for the key; if it fails, the key is given
+    back so a retry runs anew.
+    """
+    # Before the key is looked at: a key outside its scope learns nothing, not even
+    # whether some other request used this idempotency key.
+    principal.scopes.require_alias(body.model)
+    claim = await claim_idempotency_key(http_request, principal, body, deadline, context)
+    if isinstance(claim, Response):
+        return claim
+    args = (http_request, body, principal, routes, executor, context, deadline, prices)
+    if claim is None:
+        return await _create(*args)
+    try:
+        response = await _create(*args)
+    except BaseException:
+        await claim.release()
+        raise
+    if isinstance(response, ChatCompletion):  # always: keys are refused on streams
+        await claim.complete(response)
+    return response
+
+
+async def _create(
+    http_request: Request,
+    body: ChatCompletionRequest,
+    principal: Principal,
+    routes: Router,
+    executor: Executor,
+    context: RequestContext,
+    deadline: Deadline,
+    prices: PriceTable,
 ) -> ChatCompletion | Response:
     """Create a chat completion.
 
@@ -93,7 +131,6 @@ async def create_chat_completion(
     streaming client replayed as a stream; a miss goes upstream, and its answer is stored
     once complete, streamed or not.
     """
-    principal.scopes.require_alias(body.model)
     request = to_domain(body)
     candidates = routes.candidates(request.model, request, streaming=body.stream)
     slot = cache_slot(http_request, principal, request, routes, context)

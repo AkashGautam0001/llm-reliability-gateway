@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator
 from datetime import datetime
 
 from pydantic import SecretStr
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 from gateway.auth.keys import generate_api_key, hash_api_key
 from gateway.auth.principal import ALL_ALIASES
@@ -109,6 +110,40 @@ class MemoryResponseCache:
         if not self.fail:
             self.entries[key] = entry
             self.ttls[key] = ttl_s
+
+
+class MemoryIdempotencyStore:
+    """An ``IdempotencyStore`` in a dict, with the Lua scripts' semantics and each TTL it
+    was given. ``fail`` makes every call raise, as Redis being down does."""
+
+    def __init__(self) -> None:
+        self.records: dict[str, str] = {}
+        self.ttls_ms: dict[str, int] = {}
+        self.fail = False
+
+    def _check(self) -> None:
+        if self.fail:
+            raise RedisConnectionError("Redis is down")
+
+    async def claim(self, key: str, record: str, *, ttl_ms: int) -> str | None:
+        self._check()
+        if key in self.records:
+            return self.records[key]
+        self.records[key] = record
+        self.ttls_ms[key] = ttl_ms
+        return None
+
+    async def finish(self, key: str, claim: str, record: str | None, *, ttl_ms: int) -> bool:
+        self._check()
+        if self.records.get(key) != claim:
+            return False
+        if record is None:
+            del self.records[key]
+            del self.ttls_ms[key]
+        else:
+            self.records[key] = record
+            self.ttls_ms[key] = ttl_ms
+        return True
 
 
 class FakeClock:
