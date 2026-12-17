@@ -18,6 +18,7 @@ from gateway.api.middleware import RequestContextMiddleware
 from gateway.api.overload import LoadSheddingMiddleware
 from gateway.auth.authenticator import Authenticator
 from gateway.auth.store import SqlKeyStore
+from gateway.cache.store import RedisResponseCache
 from gateway.core.clock import SYSTEM_CLOCK
 from gateway.core.logging import configure_logging, get_logger
 from gateway.cost import load_price_table, unpriced
@@ -79,6 +80,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Budgets in Redis only, with no local fallback: they fail closed. None when off.
     budgets_on = settings.budgets.enabled
     app.state.budget_ledger = BudgetLedger(redis_client) if budgets_on else None
+    # The response cache, failing open; None when off.
+    cache_on = settings.cache.enabled
+    app.state.response_cache = RedisResponseCache(redis_client) if cache_on else None
     # The tokenizer for token estimates (tokens per minute, budgets); None falls back to
     # a heuristic.
     tpm_on = rate_limit.enabled and rate_limit.tpm_enabled

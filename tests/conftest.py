@@ -53,6 +53,8 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     # and buckets shared between tests, or kept across runs in a developer's own Redis,
     # would make tests depend on each other.
     monkeypatch.setenv("GATEWAY_RATE_LIMIT__ENABLED", "false")
+    # The response cache likewise: answers kept between tests would hide upstream calls.
+    monkeypatch.setenv("GATEWAY_CACHE__ENABLED", "false")
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()

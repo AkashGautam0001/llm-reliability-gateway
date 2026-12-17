@@ -11,6 +11,7 @@ from pydantic import SecretStr
 from gateway.auth.keys import generate_api_key, hash_api_key
 from gateway.auth.principal import ALL_ALIASES
 from gateway.auth.store import StoredKey
+from gateway.cache.store import CachedCompletion
 from gateway.core.budgets import Budget
 from gateway.domain import (
     ChatChunk,
@@ -90,6 +91,24 @@ class FakeProvider:
                 yield item
         finally:
             self.closed += 1
+
+
+class MemoryResponseCache:
+    """A ``ResponseCache`` in a dict, recording each TTL it was given. ``fail`` makes it
+    behave as the Redis one does when Redis is down: every read misses, writes are lost."""
+
+    def __init__(self) -> None:
+        self.entries: dict[str, CachedCompletion] = {}
+        self.ttls: dict[str, int] = {}
+        self.fail = False
+
+    async def get(self, key: str) -> CachedCompletion | None:
+        return None if self.fail else self.entries.get(key)
+
+    async def put(self, key: str, entry: CachedCompletion, *, ttl_s: int) -> None:
+        if not self.fail:
+            self.entries[key] = entry
+            self.ttls[key] = ttl_s
 
 
 class FakeClock:

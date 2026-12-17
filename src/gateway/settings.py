@@ -190,6 +190,16 @@ class BudgetSettings(BaseModel):
     reaper_batch: int = Field(default=100, ge=1)
 
 
+class CacheSettings(BaseModel):
+    """The response cache, in Redis. Which aliases are cached, and for how long, is in
+    the routing config (``cache``); this turns the whole cache on or off.
+
+    If Redis is down, requests go upstream as if nothing were cached: the cache fails open.
+    """
+
+    enabled: bool = True
+
+
 class ReadinessSettings(BaseModel):
     """The ``/readyz`` probe: each dependency check must answer within ``timeout_s``.
 
@@ -257,6 +267,7 @@ class Settings(BaseSettings):
     readiness: ReadinessSettings = ReadinessSettings()
     rate_limit: RateLimitSettings = RateLimitSettings()
     budgets: BudgetSettings = BudgetSettings()
+    cache: CacheSettings = CacheSettings()
     auth: AuthSettings = AuthSettings()
 
     @model_validator(mode="after")

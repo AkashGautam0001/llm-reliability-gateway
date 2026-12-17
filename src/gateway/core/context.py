@@ -22,6 +22,7 @@ MODEL_HEADER = "x-gateway-model"
 ATTEMPTS_HEADER = "x-attempts"
 FALLBACK_HEADER = "x-fallback-used"
 COST_HEADER = "x-cost-usd"
+CACHE_HEADER = "x-cache"
 # Where a key stands against its limits. The plain names are for requests per minute;
 # the ``-tokens`` ones for tokens per minute. Reset is whole seconds until full again.
 RATE_LIMIT_HEADERS = ("x-ratelimit-limit", "x-ratelimit-remaining", "x-ratelimit-reset")
@@ -124,6 +125,10 @@ class RequestContext:
     # off, Redis unreachable, or the request never got that far).
     request_limit: RateLimitState | None = None
     token_limit: RateLimitState | None = None
+    # What the response cache did ("HIT", "MISS", "BYPASS"), and for a bypass why; None
+    # when the cache is off.
+    cache: str | None = None
+    cache_bypass: str | None = None
     _first_candidate: tuple[str, str] | None = field(default=None, repr=False)
 
     def record_attempt(self, provider: str, model: str) -> None:
@@ -154,6 +159,10 @@ class RequestContext:
         self.usage_estimated = estimated
         self.cost_usd = cost
 
+    def record_cache(self, status: str, bypass: str | None = None) -> None:
+        self.cache = status
+        self.cache_bypass = bypass
+
     def response_headers(self) -> dict[str, str]:
         headers = {REQUEST_ID_HEADER: self.request_id}
         if self.attempts:  # nothing was called upstream: no gateway headers to report
@@ -167,6 +176,8 @@ class RequestContext:
         # is in its final usage chunk and the log instead.
         if self.cost_usd is not None:
             headers[COST_HEADER] = format_usd(self.cost_usd)
+        if self.cache is not None:
+            headers[CACHE_HEADER] = self.cache
         if self.request_limit is not None:
             headers |= self.request_limit.headers()
         if self.token_limit is not None:
@@ -180,6 +191,10 @@ class RequestContext:
             # Ids and the public prefix only: enough to trace a request to its caller.
             fields["tenant_id"] = str(self.principal.tenant_id)
             fields["key_prefix"] = self.principal.key_prefix
+        if self.cache is not None:
+            fields["cache"] = self.cache
+        if self.cache_bypass is not None:
+            fields["cache_bypass"] = self.cache_bypass
         if not self.attempts:
             return fields
         fields |= {

@@ -1,11 +1,13 @@
 """``POST /v1/chat/completions``: the OpenAI-compatible chat endpoint."""
 
 from datetime import UTC, datetime
+from decimal import Decimal
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response, StreamingResponse
 
 from gateway.api.budgets import reserve_budget, settle_budget
+from gateway.api.caching import CacheSlot, cache_slot
 from gateway.api.convert import to_chat_completion, to_domain
 from gateway.api.dependencies import (
     DeadlineDep,
@@ -25,6 +27,8 @@ from gateway.api.streaming import (
     first_chunk,
     sse_body,
 )
+from gateway.cache.store import CachedCompletion, CacheStatus
+from gateway.core.context import RequestContext
 from gateway.core.ids import new_completion_id
 from gateway.cost import Price, PriceTable, cost_or_none
 from gateway.domain import UsageMeter
@@ -78,10 +82,19 @@ async def create_chat_completion(
     The cost is the usage at the price of the candidate that answered, as in force when
     the request arrived: in ``X-Cost-USD`` and ``usage.cost_usd`` for a JSON answer; in
     the final usage chunk (if asked for) and the access log for a stream.
+
+    A non-streamed request the cache may serve (see ``gateway.cache.eligibility``) is
+    looked up before anything is reserved. A hit is answered at once, at a cost of 0; a
+    miss goes upstream, and its answer is stored once complete.
     """
     principal.scopes.require_alias(body.model)
     request = to_domain(body)
     candidates = routes.candidates(request.model, request, streaming=body.stream)
+    slot = None if body.stream else cache_slot(http_request, principal, request, routes, context)
+    if slot is not None:
+        cached = await _lookup(slot, context)
+        if cached is not None:
+            return cached
     # Tokens per minute: reserved on an estimate now, settled to the real count after.
     reservation = await reserve_tokens(http_request, principal, request)
     # One moment for the whole request: its `created`, the prices it is charged at and
@@ -113,6 +126,9 @@ async def create_chat_completion(
         cost = cost_or_none(result.usage, price)
         await settle_budget(budget, cost)
         context.record_usage(result.usage, estimated=False, cost=cost)
+        if slot is not None:
+            served = executor.served_by or candidates[0]
+            await slot.put(CachedCompletion(provider=served.provider, result=result))
         return to_chat_completion(result, id=completion_id, created=created, cost=cost)
 
     chunks = executor.stream(request, candidates, deadline)
@@ -144,6 +160,19 @@ async def create_chat_completion(
         media_type=MEDIA_TYPE,
         headers=STREAM_HEADERS,
     )
+
+
+async def _lookup(slot: CacheSlot, context: RequestContext) -> ChatCompletion | None:
+    """The cached answer, as a new completion costing 0; None on a miss."""
+    entry = await slot.get()
+    if entry is None:
+        context.record_cache(CacheStatus.MISS)
+        return None
+    context.record_cache(CacheStatus.HIT)
+    free = Decimal(0)  # nothing was called upstream
+    context.record_usage(entry.result.usage, estimated=False, cost=free)
+    created = int(datetime.now(UTC).timestamp())
+    return to_chat_completion(entry.result, id=new_completion_id(), created=created, cost=free)
 
 
 async def _release(tokens: TokenReservation | None, budget: BudgetReservation | None) -> None:
