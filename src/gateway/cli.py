@@ -8,6 +8,7 @@
     gateway budgets set --tenant acme --key 3f9a1c0b7d2e --period daily --limit-usd 25
     gateway budgets list --tenant acme
     gateway budgets remove --tenant acme --period monthly
+    gateway worker usage
 
 It talks to the database in the settings (``GATEWAY_DATABASE__DSN``), and issues keys
 for the configured ``GATEWAY_ENV``, hashed with ``GATEWAY_AUTH__KEY_PEPPER``: run it with
@@ -18,6 +19,7 @@ Output for scripts goes to stdout (a new key, the list); messages go to stderr.
 """
 
 import asyncio
+import contextlib
 import getpass
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
@@ -30,8 +32,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from gateway.admin import service
 from gateway.admin.service import AdminError, BudgetInfo, KeyInfo
 from gateway.core.budgets import BudgetPeriod
+from gateway.core.logging import configure_logging
 from gateway.db import create_db_engine, create_session_factory
 from gateway.settings import get_settings
+from gateway.usage.worker import run_usage_worker
 
 app = typer.Typer(
     help="Administer the LLM reliability gateway.",
@@ -44,8 +48,10 @@ app.add_typer(tenants, name="tenants")
 budgets = typer.Typer(
     help="Cap what a tenant or a key may spend per day or month.", no_args_is_help=True
 )
+worker = typer.Typer(help="Run the gateway's background workers.", no_args_is_help=True)
 app.add_typer(keys, name="keys")
 app.add_typer(budgets, name="budgets")
+app.add_typer(worker, name="worker")
 
 
 def default_actor() -> str:
@@ -293,6 +299,19 @@ def list_budgets(
     widths = [max(len(row[i]) for row in (header, *rows)) for i in range(len(header))]
     for row in (header, *rows):
         typer.echo("  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)))
+
+
+# --- workers ----------------------------------------------------------------------------------
+
+
+@worker.command("usage")
+def usage_worker() -> None:
+    """Write usage events from the Redis stream to PostgreSQL, until stopped (SIGTERM or
+    Ctrl+C). Run one or more next to the gateway; they share the work."""
+    settings = get_settings()
+    configure_logging(settings.log)
+    with contextlib.suppress(KeyboardInterrupt):
+        asyncio.run(run_usage_worker(settings))
 
 
 def main() -> None:

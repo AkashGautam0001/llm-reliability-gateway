@@ -23,9 +23,10 @@ def test_help_lists_the_command_groups() -> None:
     assert "tenants" in out
     assert "keys" in out
     assert "budgets" in out
+    assert "worker" in out
 
 
-@pytest.mark.parametrize("group", ["keys", "tenants", "budgets"])
+@pytest.mark.parametrize("group", ["keys", "tenants", "budgets", "worker"])
 def test_a_group_without_a_command_shows_its_help(group: str) -> None:
     code, out, err = invoke(group)
 
@@ -125,3 +126,19 @@ def test_main_runs_the_app(monkeypatch: pytest.MonkeyPatch) -> None:
         cli.main()
 
     assert exc_info.value.code == 0
+
+
+def test_worker_usage_runs_the_usage_writer_with_the_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ran: list[object] = []
+
+    async def fake_run(settings: object) -> None:
+        ran.append(settings)
+
+    monkeypatch.setattr(cli, "run_usage_worker", fake_run)
+
+    code, _, _ = invoke("worker", "usage")
+
+    assert code == 0
+    assert ran == [cli.get_settings()]

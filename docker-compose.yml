@@ -1,4 +1,4 @@
-# The gateway, two mock providers, PostgreSQL and Redis. Start with: docker compose up --build --wait
+# The gateway, its usage worker, two mock providers, PostgreSQL and Redis. Start with: docker compose up --build --wait
 # Migrations run first, in the one-shot `migrate` service; the gateway waits for it to succeed.
 #
 # Switch a mock's behaviour from the host, e.g.:
@@ -54,6 +54,28 @@ services:
       disable: true                       # the image's check probes HTTP; this serves none
     depends_on:
       postgres:
+        condition: service_healthy
+
+  # Moves usage events from the Redis stream into PostgreSQL, off the gateway's request
+  # path. Safe to scale (`--scale usage-worker=3`): the workers share a consumer group.
+  usage-worker:
+    image: llm-reliability-gateway:dev   # the gateway's image, built by the gateway service
+    <<: *hardening
+    command: ["gateway", "worker", "usage"]
+    environment:
+      GATEWAY_ENV: dev
+      GATEWAY_LOG__LEVEL: INFO
+      GATEWAY_DATABASE__DSN: *database-dsn
+      GATEWAY_REDIS__DSN: redis://redis:6379/0
+    # SIGTERM finishes the batch in progress; a read waiting for new entries ends within
+    # GATEWAY_USAGE__WORKER__BLOCK_S. Well within this before Docker sends SIGKILL.
+    stop_grace_period: 20s
+    healthcheck:
+      disable: true                       # the image's check probes HTTP; this serves none
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
         condition: service_healthy
 
   mock-a: &mock

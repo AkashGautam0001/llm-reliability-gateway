@@ -214,6 +214,31 @@ class IdempotencySettings(BaseModel):
     claim_margin_s: float = Field(default=30.0, gt=0)
 
 
+class UsageWorkerSettings(BaseModel):
+    """The usage writer (``gateway worker usage``): moves the stream into PostgreSQL.
+
+    Workers share the consumer group ``group``, so several can run: each entry goes to
+    one of them. Each reads up to ``batch`` entries at a time, waiting up to ``block_s``
+    for new ones (also how long a stop can take). An entry delivered to a worker that
+    hasn't acknowledged it within ``claim_idle_s`` (it died, or lost its database) is
+    taken over by another. ``consumer`` names this worker in the group; by default, its
+    host name, so a restarted container picks up its own unfinished entries at once.
+
+    An entry that can't be read as a usage event, or that the table refuses, is moved
+    to ``dead_letter_stream`` rather than blocking the ones behind it.
+    """
+
+    group: str = Field(default="usage-writer", min_length=1)
+    consumer: str | None = Field(default=None, min_length=1)
+    # At most 1000: one INSERT carries every row, and PostgreSQL takes 32,767 parameters.
+    batch: int = Field(default=500, ge=1, le=1000)
+    block_s: float = Field(default=2.0, gt=0, le=60)
+    claim_idle_s: float = Field(default=60.0, gt=0)
+    dead_letter_stream: str = Field(default="usage:events:dead", min_length=1)
+    # After a failed round (Redis or PostgreSQL down), wait this long before the next.
+    retry_s: float = Field(default=2.0, gt=0)
+
+
 class UsageSettings(BaseModel):
     """The usage pipeline's first half: one event per chat request, appended to a Redis
     stream off the hot path. A worker moves the stream into PostgreSQL.
@@ -232,6 +257,7 @@ class UsageSettings(BaseModel):
     max_len: int = Field(default=1_000_000, ge=1000)
     max_pending: int = Field(default=10_000, ge=1)
     drain_timeout_s: float = Field(default=5.0, gt=0)
+    worker: UsageWorkerSettings = UsageWorkerSettings()
 
 
 class ReadinessSettings(BaseModel):

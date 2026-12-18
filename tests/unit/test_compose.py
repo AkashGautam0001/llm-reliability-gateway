@@ -57,3 +57,19 @@ def test_gateway_reaches_datastores_by_service_name(services: dict[str, Any]) ->
 
     assert "@postgres:5432/" in env["GATEWAY_DATABASE__DSN"]
     assert env["GATEWAY_REDIS__DSN"].startswith("redis://redis:6379/")
+
+
+def test_the_usage_worker_runs_the_gateway_image_against_the_same_datastores(
+    services: dict[str, Any],
+) -> None:
+    worker, gateway = services["usage-worker"], services["gateway"]
+
+    assert worker["image"] == gateway["image"]
+    assert worker["command"] == ["gateway", "worker", "usage"]
+    for name in ("GATEWAY_ENV", "GATEWAY_DATABASE__DSN", "GATEWAY_REDIS__DSN"):
+        assert worker["environment"][name] == gateway["environment"][name]
+    assert worker["depends_on"] == {
+        "migrate": {"condition": "service_completed_successfully"},
+        "redis": {"condition": "service_healthy"},
+    }
+    assert worker["restart"] == "unless-stopped"  # from the hardening anchor
