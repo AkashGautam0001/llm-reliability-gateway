@@ -1,4 +1,5 @@
-"""The usage writer: moves usage events from the Redis stream into ``usage_events``.
+"""The usage worker: moves usage events from the Redis stream into ``usage_events``, and
+keeps their daily rollup up to date (see ``gateway.usage.rollup``).
 
 It runs as its own process (``gateway worker usage``), never inside the gateway: a slow
 or down PostgreSQL then delays usage rows, not requests.
@@ -40,6 +41,7 @@ from gateway.db import create_db_engine, create_session_factory
 from gateway.redis import create_redis_client
 from gateway.settings import Settings, UsageWorkerSettings
 from gateway.usage.events import UsageEvent
+from gateway.usage.rollup import UsageRollup
 
 log = get_logger("gateway.usage.worker")
 
@@ -257,8 +259,8 @@ def _entry(item: tuple[bytes | str, dict[bytes, bytes] | None]) -> Entry:
 
 
 async def run_usage_worker(settings: Settings) -> None:
-    """``gateway worker usage``: write usage until SIGTERM or SIGINT, then finish the
-    batch in progress and exit."""
+    """``gateway worker usage``: write usage, and roll it up, until SIGTERM or SIGINT;
+    then finish the batch (and the rollup) in progress and exit."""
     usage = settings.usage
     worker = usage.worker
     # A blocking read holds the connection for up to block_s: the socket must allow it.
@@ -267,19 +269,29 @@ async def run_usage_worker(settings: Settings) -> None:
     )
     redis = create_redis_client(redis_settings)
     engine = create_db_engine(settings.database)
+    sessions = create_session_factory(engine)
     writer = UsageWriter(
         redis,
-        create_session_factory(engine),
+        sessions,
         stream=usage.stream,
         consumer=worker.consumer or socket.gethostname(),
         settings=worker,
     )
+    rollup = UsageRollup(
+        sessions, interval_s=worker.rollup_interval_s, lookback_days=worker.rollup_lookback_days
+    )
+
+    def stop() -> None:
+        writer.stop()
+        rollup.stop()
+
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         # Not on Windows: there, Ctrl+C cancels the run instead. Its batch is then not
-        # acknowledged, and is written again (harmlessly) on the next start.
+        # acknowledged, and is written again (harmlessly) on the next start; a rollup's
+        # transaction is rolled back, and the next one does its work.
         with contextlib.suppress(NotImplementedError):
-            loop.add_signal_handler(sig, writer.stop)
+            loop.add_signal_handler(sig, stop)
     log.info(
         "usage_worker_started",
         stream=writer.stream,
@@ -287,7 +299,7 @@ async def run_usage_worker(settings: Settings) -> None:
         consumer=writer.consumer,
     )
     try:
-        await writer.run()
+        await asyncio.gather(writer.run(), rollup.run())
     finally:
         try:
             await engine.dispose()

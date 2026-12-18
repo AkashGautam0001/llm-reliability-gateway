@@ -226,6 +226,8 @@ class UsageWorkerSettings(BaseModel):
 
     An entry that can't be read as a usage event, or that the table refuses, is moved
     to ``dead_letter_stream`` rather than blocking the ones behind it.
+
+    The worker also keeps ``usage_daily`` up to date (see ``gateway.usage.rollup``).
     """
 
     group: str = Field(default="usage-writer", min_length=1)
@@ -237,6 +239,10 @@ class UsageWorkerSettings(BaseModel):
     dead_letter_stream: str = Field(default="usage:events:dead", min_length=1)
     # After a failed round (Redis or PostgreSQL down), wait this long before the next.
     retry_s: float = Field(default=2.0, gt=0)
+    # Daily rollups: every rollup_interval_s, today (UTC) and the rollup_lookback_days
+    # before it are summed again from the events, so events written late still count.
+    rollup_interval_s: float = Field(default=60.0, gt=0)
+    rollup_lookback_days: int = Field(default=1, ge=0, le=31)
 
 
 class UsageSettings(BaseModel):
