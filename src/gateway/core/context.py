@@ -7,8 +7,10 @@ access-log line when the response starts.
 """
 
 import math
+import time
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from decimal import Decimal
 
 from gateway.auth.principal import Principal
@@ -98,6 +100,10 @@ class RequestContext:
     """
 
     request_id: str
+    # When the request arrived: a wall-clock time for records, and a monotonic one to
+    # measure durations from (immune to the clock being adjusted meanwhile).
+    received_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    started: float = field(default_factory=time.perf_counter, repr=False)
     # Who is calling; set by the ``authenticate`` dependency once the key checks out.
     principal: Principal | None = None
     provider: str | None = None  # the provider of the latest attempt
@@ -129,6 +135,17 @@ class RequestContext:
     # when the cache is off.
     cache: str | None = None
     cache_bypass: str | None = None
+    # The model alias asked for, once the request is known to name one the caller may
+    # use; with it, whether a stream was asked for. A request with an alias is one whose
+    # usage is recorded.
+    alias: str | None = None
+    stream: bool = False
+    # The error code the client was sent: in an error response, or in a stream's error
+    # event (the status is then still 200).
+    error_code: str | None = None
+    # When the first byte of the response body was ready, since the request arrived.
+    # Set for streams only: for them it is the time to first token the client sees.
+    ttft_ms: float | None = None
     _first_candidate: tuple[str, str] | None = field(default=None, repr=False)
 
     def record_attempt(self, provider: str, model: str) -> None:
@@ -162,6 +179,23 @@ class RequestContext:
     def record_cache(self, status: str, bypass: str | None = None) -> None:
         self.cache = status
         self.cache_bypass = bypass
+
+    def record_request(self, principal: Principal, alias: str, *, stream: bool) -> None:
+        """The request names a model ``principal`` may use: its usage is recorded."""
+        self.principal = principal
+        self.alias = alias
+        self.stream = stream
+
+    def record_error(self, code: str) -> None:
+        self.error_code = code
+
+    def record_first_byte(self) -> None:
+        if self.ttft_ms is None:
+            self.ttft_ms = self.elapsed_ms()
+
+    def elapsed_ms(self) -> float:
+        """Milliseconds since the request arrived."""
+        return round((time.perf_counter() - self.started) * 1000, 2)
 
     def response_headers(self) -> dict[str, str]:
         headers = {REQUEST_ID_HEADER: self.request_id}

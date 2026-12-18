@@ -104,6 +104,18 @@ def _record_outcome(outcome: str) -> None:
         context.stream_outcome = outcome
 
 
+def _record_error(code: str) -> None:
+    context = current_request_context()
+    if context is not None:
+        context.record_error(code)
+
+
+def _record_first_byte() -> None:
+    context = current_request_context()
+    if context is not None:
+        context.record_first_byte()
+
+
 def _record_usage(usage: Usage, *, estimated: bool, cost: Decimal | None) -> None:
     context = current_request_context()
     if context is not None:
@@ -165,8 +177,11 @@ async def sse_body(
             for wire_chunk in to_chat_completion_chunks(
                 chunk, id=id, created=created, model=model, first=is_first, cost=cost
             ):
+                if is_first:
+                    _record_first_byte()
                 yield sse_event(wire_chunk.model_dump_json(exclude=exclude))
             is_first = False
+        _record_first_byte()  # a stream with no chunks: [DONE] is its first byte
         yield DONE_EVENT
         _record_outcome("completed")
         result = None if recorder is None else recorder.result(model)
@@ -176,6 +191,7 @@ async def sse_body(
         log_provider_error(exc)
         error = gateway_error_for(exc)
         _record_outcome(f"upstream_error:{error.code}")
+        _record_error(error.code)
         yield sse_event(json.dumps(error.to_body(get_request_id()).to_envelope()))
     except asyncio.CancelledError:
         _record_outcome("client_disconnected")

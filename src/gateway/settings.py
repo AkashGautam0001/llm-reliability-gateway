@@ -214,6 +214,26 @@ class IdempotencySettings(BaseModel):
     claim_margin_s: float = Field(default=30.0, gt=0)
 
 
+class UsageSettings(BaseModel):
+    """The usage pipeline's first half: one event per chat request, appended to a Redis
+    stream off the hot path. A worker moves the stream into PostgreSQL.
+
+    The stream is capped at about ``max_len`` entries (``XADD MAXLEN ~``): if the worker
+    falls that far behind, the oldest events are trimmed rather than Redis running out of
+    memory. At most ``max_pending`` events wait to be sent at once; past that, new ones
+    are dropped and logged, so a slow Redis can't grow the gateway's memory. On shutdown,
+    events still being sent get ``drain_timeout_s`` to finish.
+
+    If Redis is down, events are lost and logged; requests are never failed for it.
+    """
+
+    enabled: bool = True
+    stream: str = Field(default="usage:events", min_length=1)
+    max_len: int = Field(default=1_000_000, ge=1000)
+    max_pending: int = Field(default=10_000, ge=1)
+    drain_timeout_s: float = Field(default=5.0, gt=0)
+
+
 class ReadinessSettings(BaseModel):
     """The ``/readyz`` probe: each dependency check must answer within ``timeout_s``.
 
@@ -283,6 +303,7 @@ class Settings(BaseSettings):
     budgets: BudgetSettings = BudgetSettings()
     cache: CacheSettings = CacheSettings()
     idempotency: IdempotencySettings = IdempotencySettings()
+    usage: UsageSettings = UsageSettings()
     auth: AuthSettings = AuthSettings()
 
     @model_validator(mode="after")

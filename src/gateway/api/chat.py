@@ -76,6 +76,10 @@ async def create_chat_completion(
     # Before the key is looked at: a key outside its scope learns nothing, not even
     # whether some other request used this idempotency key.
     principal.scopes.require_alias(body.model)
+    # From here on the request can use a model, so its usage is recorded (see
+    # ``gateway.usage``), failed or not. Not an unknown alias: nothing exists to use.
+    if routes.has_alias(body.model):
+        context.record_request(principal, body.model, stream=body.stream)
     claim = await claim_idempotency_key(http_request, principal, body, deadline, context)
     if isinstance(claim, Response):
         return claim

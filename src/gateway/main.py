@@ -41,6 +41,7 @@ from gateway.resilience.bulkhead import Bulkheads
 from gateway.resilience.retry_budget import RetryBudgets
 from gateway.routing import Router, load_routing_config
 from gateway.settings import Settings, get_settings
+from gateway.usage import RedisUsagePublisher
 
 log = get_logger("gateway.startup")
 
@@ -90,6 +91,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Idempotency-Key records; None when off (the header is then ignored).
     idempotency_on = settings.idempotency.enabled
     app.state.idempotency_store = RedisIdempotencyStore(redis_client) if idempotency_on else None
+    # One usage event per chat request, to a Redis stream; None when off.
+    usage = settings.usage
+    usage_publisher = (
+        RedisUsagePublisher(
+            redis_client, stream=usage.stream, max_len=usage.max_len, max_pending=usage.max_pending
+        )
+        if usage.enabled
+        else None
+    )
+    app.state.usage_publisher = usage_publisher
     # The tokenizer for token estimates (tokens per minute, budgets); None falls back to
     # a heuristic.
     tpm_on = rate_limit.enabled and rate_limit.tpm_enabled
@@ -158,6 +169,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 reaper.stop()
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(reaper_task, REAPER_STOP_TIMEOUT_S)
+            # Usage events still being sent: they need Redis, closed last.
+            if usage_publisher is not None:
+                await usage_publisher.aclose(usage.drain_timeout_s)
             # Background last_used_at writes first: they need the pool closed just below.
             await authenticator.aclose()
             # Close every pooled connection, so Postgres isn't left with idle sessions.

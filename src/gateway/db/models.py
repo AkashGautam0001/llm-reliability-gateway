@@ -1,24 +1,27 @@
-"""Tenants, their API keys and their spending budgets.
+"""Tenants, their API keys, their spending budgets, and the usage they generate.
 
-A tenant is the unit that owns keys, budgets and, later, usage. A key belongs to exactly
-one tenant; deleting the tenant deletes its keys and budgets.
+A tenant is the unit that owns keys, budgets and usage. A key belongs to exactly one
+tenant; deleting the tenant deletes its keys and budgets, but not its usage.
 
 No ORM relationships between the two: with async sessions, touching an unloaded
 relationship raises instead of quietly running a query, so lookups are explicit joins.
 """
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from enum import StrEnum
 
 from sqlalchemy import (
+    BigInteger,
     CheckConstraint,
     Enum,
     ForeignKey,
     Index,
     LargeBinary,
     Numeric,
+    PrimaryKeyConstraint,
+    SmallInteger,
     String,
     func,
     text,
@@ -158,4 +161,105 @@ class SpendingBudget(Base):
         return (
             f"SpendingBudget(scope={self.scope.value!r}, period={self.period.value!r}, "
             f"limit_usd={self.limit_usd}, tenant_id={self.tenant_id!s})"
+        )
+
+
+class UsageEvent(Base):
+    """One request's usage and outcome: what was called, what it used, what it cost.
+
+    Written off the hot path by the usage worker, at least once, so every row must be
+    safe to insert twice. ``id`` makes it so: generated once per request by the gateway,
+    it is the key ``INSERT ... ON CONFLICT (id) DO NOTHING`` deduplicates on. Not the
+    request id: a client may send its own ``X-Request-Id`` and reuse it across requests
+    (a retry often does), and two requests' usage must never collapse into one row.
+    ``request_id`` is kept, indexed, to find a request's row from its logs.
+
+    No foreign keys, as with the audit log: usage is a financial record, and outlives a
+    revoked key or a deleted tenant. And a row the worker can't insert (its key deleted
+    meanwhile) would stall the stream behind it.
+
+    ``created_at`` is when the request arrived, set by the gateway, not when the row was
+    written: the worker may run seconds or hours behind.
+    """
+
+    __tablename__ = "usage_events"
+    __table_args__ = (
+        CheckConstraint(
+            "input_tokens >= 0 AND output_tokens >= 0 AND cached_input_tokens >= 0",
+            name="tokens_non_negative",
+        ),
+        CheckConstraint("cached_input_tokens <= input_tokens", name="cached_within_input"),
+        CheckConstraint("cost_usd >= 0", name="cost_non_negative"),
+        # A tenant's usage over time: the usage API and support queries.
+        Index("ix_usage_events_tenant_id_created_at", "tenant_id", "created_at"),
+        # A day's events across all tenants: what the daily rollup reads.
+        Index("ix_usage_events_created_at", "created_at"),
+        Index("ix_usage_events_request_id", "request_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    request_id: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[datetime]
+    tenant_id: Mapped[uuid.UUID]
+    key_id: Mapped[uuid.UUID]
+    alias: Mapped[str] = mapped_column(String(64))  # the model the client asked for
+    # The provider model that answered (or was last tried); NULL if none was called.
+    provider: Mapped[str | None] = mapped_column(String(64))
+    model: Mapped[str | None] = mapped_column(String(128))
+    stream: Mapped[bool]
+    status: Mapped[int] = mapped_column(SmallInteger)  # the HTTP status returned
+    error_code: Mapped[str | None] = mapped_column(String(64))  # e.g. "budget_exceeded"
+    cache_status: Mapped[str | None] = mapped_column(String(16))  # HIT, MISS... or NULL
+    input_tokens: Mapped[int] = mapped_column(default=0, server_default=text("0"))
+    output_tokens: Mapped[int] = mapped_column(default=0, server_default=text("0"))
+    cached_input_tokens: Mapped[int] = mapped_column(default=0, server_default=text("0"))
+    usage_estimated: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
+    # NULL: the model had no price. A cache hit or a replay is 0, not NULL.
+    cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(18, 9))
+    attempts: Mapped[int] = mapped_column(SmallInteger, default=0, server_default=text("0"))
+    fallback_used: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
+    latency_ms: Mapped[int]
+    ttft_ms: Mapped[int | None]  # streams: time to the first chunk
+
+    def __repr__(self) -> str:
+        return (
+            f"UsageEvent(id={self.id!s}, request_id={self.request_id!r}, "
+            f"tenant_id={self.tenant_id!s}, alias={self.alias!r}, status={self.status})"
+        )
+
+
+class UsageDaily(Base):
+    """Usage summed per tenant, key, alias and UTC day, so reading usage never scans
+    events. The primary key is the rollup's grain, and what its upsert conflicts on.
+
+    Rolled up by alias, the model as the client named it: callers never see the provider
+    models behind an alias. Requests that failed count in ``requests`` and ``errors``.
+    """
+
+    __tablename__ = "usage_daily"
+    __table_args__ = (
+        # Key and tenant first: the usage API asks for one key's days, in a range.
+        PrimaryKeyConstraint("tenant_id", "key_id", "day", "alias"),
+    )
+
+    tenant_id: Mapped[uuid.UUID]
+    key_id: Mapped[uuid.UUID]
+    day: Mapped[date]
+    alias: Mapped[str] = mapped_column(String(64))
+    requests: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"))
+    errors: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"))
+    input_tokens: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"))
+    output_tokens: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"))
+    cached_input_tokens: Mapped[int] = mapped_column(
+        BigInteger, default=0, server_default=text("0")
+    )
+    cost_usd: Mapped[Decimal] = mapped_column(
+        Numeric(18, 9), default=Decimal(0), server_default=text("0")
+    )
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
+
+    def __repr__(self) -> str:
+        return (
+            f"UsageDaily(day={self.day}, key_id={self.key_id!s}, alias={self.alias!r}, "
+            f"requests={self.requests}, cost_usd={self.cost_usd})"
         )

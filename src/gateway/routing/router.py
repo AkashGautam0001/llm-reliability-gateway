@@ -57,6 +57,9 @@ class Router:
     def aliases(self) -> list[str]:
         return sorted(self.config.aliases)
 
+    def has_alias(self, name: str) -> bool:
+        return name in self.config.aliases
+
     def alias(self, name: str) -> AliasConfig:
         """The config of the alias ``name``; ``ModelNotFoundError`` (404) if there is none."""
         alias_config = self.config.aliases.get(name)

@@ -8,7 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from gateway.core.context import get_request_id
+from gateway.core.context import current_request_context, get_request_id
 from gateway.core.errors import (
     ConflictError,
     ContentPolicyError,
@@ -42,6 +42,9 @@ _HTTP_STATUS_TO_ERROR: dict[int, type[GatewayError]] = {
 def error_response(error: GatewayError) -> JSONResponse:
     # Lets the access-log line say *why* a request failed, not just its status.
     structlog.contextvars.bind_contextvars(error_code=error.code)
+    # And the usage record, through the request's context.
+    if (context := current_request_context()) is not None:
+        context.record_error(error.code)
     body = error.to_body(get_request_id())
     return JSONResponse(body.to_envelope(), status_code=error.status, headers=error.headers())
 

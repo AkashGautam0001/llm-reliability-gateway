@@ -55,6 +55,9 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("GATEWAY_RATE_LIMIT__ENABLED", "false")
     # The response cache likewise: answers kept between tests would hide upstream calls.
     monkeypatch.setenv("GATEWAY_CACHE__ENABLED", "false")
+    # And usage events: with no Redis, each request would leave a send behind it that
+    # waits out a connection timeout.
+    monkeypatch.setenv("GATEWAY_USAGE__ENABLED", "false")
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
