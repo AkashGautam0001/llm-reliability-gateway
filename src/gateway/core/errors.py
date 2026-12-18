@@ -261,6 +261,14 @@ class IdempotencyUnavailableError(ServiceUnavailableError):
     default_message = "Idempotency keys can't be checked right now. Retry later."
 
 
+class UsageUnavailableError(ServiceUnavailableError):
+    """Usage can't be read (PostgreSQL is down). Requests are unaffected: only the report
+    is unavailable."""
+
+    code = "usage_unavailable"
+    default_message = "Usage can't be read right now. Retry later."
+
+
 class AllProvidersUnavailableError(ServiceUnavailableError):
     code = "all_providers_unavailable"
     default_message = "No provider is currently available for this model."

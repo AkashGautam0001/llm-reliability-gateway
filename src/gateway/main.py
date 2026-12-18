@@ -10,7 +10,7 @@ from functools import partial
 from fastapi import Depends, FastAPI
 
 from gateway import __version__
-from gateway.api import chat, health, models
+from gateway.api import chat, health, models, usage
 from gateway.api.dependencies import authenticate
 from gateway.api.errors import register_exception_handlers
 from gateway.api.limits import BodySizeLimitMiddleware
@@ -42,6 +42,7 @@ from gateway.resilience.retry_budget import RetryBudgets
 from gateway.routing import Router, load_routing_config
 from gateway.settings import Settings, get_settings
 from gateway.usage import RedisUsagePublisher
+from gateway.usage.repository import SqlUsageRepository
 
 log = get_logger("gateway.startup")
 
@@ -62,6 +63,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     db_engine = create_db_engine(settings.database)
     app.state.db_engine = db_engine
     app.state.db_sessions = create_session_factory(db_engine)
+    # What GET /v1/usage reads, from the daily rollup.
+    app.state.usage_repository = SqlUsageRepository(app.state.db_sessions)
     # The same for Redis: a lazy pool, so a Redis that is down shows up in /readyz
     # rather than stopping the gateway from starting.
     redis_client = create_redis_client(settings.redis)
@@ -206,6 +209,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     authenticated = [Depends(authenticate)]
     app.include_router(chat.router, dependencies=authenticated)
     app.include_router(models.router, dependencies=authenticated)
+    app.include_router(usage.router, dependencies=authenticated)
     # One limiter for the app's life, in app.state so tests can watch it.
     overload = settings.overload
     app.state.admission = AdmissionLimiter(

@@ -63,6 +63,7 @@ TAXONOMY: list[tuple[type[GatewayError], int, str, str, bool]] = [
     (errors.UpstreamRateLimitedError, 503, "api_error", "upstream_rate_limited", True),
     (errors.BudgetUnavailableError, 503, "api_error", "budget_unavailable", True),
     (errors.IdempotencyUnavailableError, 503, "api_error", "idempotency_unavailable", True),
+    (errors.UsageUnavailableError, 503, "api_error", "usage_unavailable", True),
     (
         errors.AllProvidersUnavailableError,
         503,

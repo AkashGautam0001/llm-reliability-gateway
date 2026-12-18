@@ -124,6 +124,15 @@ A separate process, `gateway worker usage` (the `usage-worker` service in compos
 
 The worker also keeps `usage_daily` up to date: requests, errors, tokens and cost per tenant, key, alias and UTC day, so reading usage never scans raw events. Every `GATEWAY_USAGE__WORKER__ROLLUP_INTERVAL_S` (60 s) it recomputes today and the `GATEWAY_USAGE__WORKER__ROLLUP_LOOKBACK_DAYS` (1) days before it from the events, and replaces their totals (`INSERT ... ON CONFLICT DO UPDATE`). A rerun changes nothing, and events written late (a worker catching up after an outage) are counted on the next run, as long as their day is still within the lookback. Days are UTC days, by when the request arrived; an event at exactly midnight counts on the new day. A request counts as an error if it got an error status, or if a stream that had already started failed or was abandoned. A usage with no price for its model adds nothing to the cost. Only one worker rolls up at a time (a PostgreSQL advisory lock); the others skip that round.
 
+`GET /v1/usage` reports what the calling key has used and spent, from the daily rollups, so it lags real time by a minute or two (a request's own cost is in its `X-Cost-USD` at once):
+
+```bash
+curl "localhost:8000/v1/usage?from=2026-12-01&to=2026-12-17&group_by=model" \
+  -H "Authorization: Bearer $GATEWAY_API_KEY"
+```
+
+`from` and `to` are UTC days, both included; by default, the last 30 days up to today. A range may cover up to 366 days. `group_by` is `day` (the default) or `model`, the alias the requests named. Each entry has `requests`, `errors`, `input_tokens`, `output_tokens`, `cached_input_tokens` and `cost_usd` (exact decimal text), and `total` sums the range; days or models with no requests are left out. An admin key may read another key of its own tenant with `key=<prefix>`; a non-admin key gets `403 permission_denied`, and a prefix that isn't in the caller's tenant gets `404 not_found`, the same as one that doesn't exist. If PostgreSQL is down, the answer is `503 usage_unavailable`.
+
 Error responses have the body `{"error": {"type", "code", "message", "request_id", "retryable"}}` and an `X-Should-Retry: true|false` header, which the OpenAI SDKs obey: they retry only errors that can succeed on retry.
 
 ### With Docker
