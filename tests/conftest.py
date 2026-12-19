@@ -21,7 +21,7 @@ from mock_provider.app import create_app as create_mock_app
 # pytester: runs a separate pytest session in a temp dir, to test our --live option.
 pytest_plugins = ["pytester"]
 
-# --- opt-in tests against real provider APIs --------------------------------------------------
+# --- opt-in tests: real provider APIs, and the chaos suite ------------------------------------
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -31,16 +31,33 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=False,
         help="also run `live` tests, which call real provider APIs (needs keys, costs money)",
     )
+    parser.addoption(
+        "--chaos",
+        action="store_true",
+        default=False,
+        help="also run `chaos` tests, which break a whole compose stack (needs Docker, minutes)",
+    )
+    parser.addoption(
+        "--chaos-results",
+        default="chaos-results.json",
+        metavar="PATH",
+        help="where the chaos suite writes what it measured",
+    )
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    """Without --live, every `live` test is skipped, so CI never needs secrets."""
-    if config.getoption("--live"):
-        return
-    skip = pytest.mark.skip(reason="calls a real provider API: run with --live")
-    for item in items:
-        if item.get_closest_marker("live") is not None:
-            item.add_marker(skip)
+    """Skip `live` tests without --live, so CI never needs secrets, and `chaos` tests
+    without --chaos, so a plain `pytest` never builds and breaks a stack."""
+    for marker, why in (
+        ("live", "calls a real provider API: run with --live"),
+        ("chaos", "breaks a whole compose stack: run with --chaos"),
+    ):
+        if config.getoption(f"--{marker}"):
+            continue
+        skip = pytest.mark.skip(reason=why)
+        for item in items:
+            if item.get_closest_marker(marker) is not None:
+                item.add_marker(skip)
 
 
 @pytest.fixture(autouse=True)

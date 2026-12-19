@@ -284,7 +284,7 @@ MOCK_SCENARIO=flaky_30pct uv run uvicorn mock_provider.app:app --port 9000   # s
 
 Scenarios: `healthy`, `primary_down`, `flaky_30pct`, `rate_limited`, `slow`, `brownout`, `hanging`, `connection_resets`, `garbage_responses`, `slow_first_token`, `stalled_stream`, `stream_cut`, `outage_recovers`.
 
-Or for every request: `PUT /_mock/faults` with `{"latency_ms": 300, "error_rate": 0.3}`. Add `"recover_after_s": 30` to simulate an outage that ends by itself. `DELETE /_mock/faults` resets. Responses carry `X-Mock-Fault` naming the faults that were injected, and `GET /_mock/stats` counts how streams ended (completed, cut, or cancelled by the client).
+Or for every request: `PUT /_mock/faults` with `{"latency_ms": 300, "error_rate": 0.3}`. Add `"recover_after_s": 30` to simulate an outage that ends by itself. `DELETE /_mock/faults` resets. Responses carry `X-Mock-Fault` naming the faults that were injected, and `GET /_mock/stats` counts the chat requests received, the stream events sent, and how streams ended (completed, cut, or cancelled by the client).
 
 ## Development
 
@@ -343,6 +343,20 @@ uv run pytest --live -m live --no-cov
 
 They also check that each recorded fixture still matches a live response, so a change in
 a provider's API shows up as a failing test rather than in production.
+
+### Chaos suite
+
+`tests/chaos/` starts the whole stack in Docker (two gateways, two mock providers, PostgreSQL, Redis and a usage worker), breaks one part at a time, and checks what callers see. Its 18 scenarios cover failing, hanging and garbage-sending providers, Redis or PostgreSQL going away, a gateway killed under load, a bad config push, and limits, budgets and tenants under pressure.
+
+It needs Docker and takes minutes, so a plain `pytest` skips it:
+
+```bash
+uv run pytest tests/chaos --chaos --no-cov                  # every scenario
+uv run pytest tests/chaos --chaos --no-cov -m "not slow"    # the fast ones, as in CI
+uv run pytest tests/chaos --chaos --no-cov -k redis_down    # one
+```
+
+Each run writes what it measured (success rates, latencies, recovery times, costs) to `chaos-results.json`, or to the path given with `--chaos-results`. The stack has its own Compose project name and ports, so it can run beside a normal `docker compose up`, and it is removed afterwards.
 
 ## License
 

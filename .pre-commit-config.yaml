@@ -9,6 +9,12 @@ repos:
         # Recorded SSE streams are byte-exact: each ends with a blank line, by design.
         exclude: \.sse$
       - id: check-yaml
+        exclude: ^tests/chaos/compose\.yml$
+      # Syntax only: Compose's own tags (!override, !reset) are unknown to the full check.
+      - id: check-yaml
+        name: check yaml (compose override)
+        args: [--unsafe]
+        files: ^tests/chaos/compose\.yml$
       - id: check-toml
       - id: check-merge-conflict
       - id: check-added-large-files

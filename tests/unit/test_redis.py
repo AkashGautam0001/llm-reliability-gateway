@@ -1,10 +1,16 @@
 """The Redis layer without a Redis: client settings, lifespan wiring, the NOSCRIPT fallback."""
 
+import asyncio
+import socket
+import threading
+
 import pytest
 from fastapi import FastAPI
 from pydantic import SecretStr
 from redis.asyncio import BlockingConnectionPool, Redis
+from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import NoScriptError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from gateway.redis import LuaScript, create_redis_client
@@ -41,6 +47,45 @@ def test_client_repr_hides_the_password() -> None:
     settings = RedisSettings(dsn=SecretStr("redis://:redis-planted@cache:6379/0"))
 
     assert "redis-planted" not in repr(create_redis_client(settings))
+
+
+@pytest.mark.parametrize("scheme", ["redis", "rediss"])
+async def test_a_name_that_is_gone_is_a_connection_error(
+    scheme: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def gone(*_: object) -> None:
+        raise socket.gaierror(-2, "Name or service not known")
+
+    monkeypatch.setattr("gateway.names.socket.getaddrinfo", gone)
+    client = create_redis_client(RedisSettings(dsn=SecretStr(f"{scheme}://gone:6379/0")))
+
+    with pytest.raises(RedisConnectionError, match="Can't look up gone"):
+        await client.ping()
+
+
+async def test_a_slow_lookup_of_redis_holds_up_no_other_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """However many requests want Redis, the event loop's own lookup threads stay free."""
+    release = threading.Event()
+    threads: list[str] = []
+
+    def slow(*_: object) -> None:
+        threads.append(threading.current_thread().name)
+        release.wait(5)
+        raise socket.gaierror(-2, "Name or service not known")
+
+    monkeypatch.setattr("gateway.names.socket.getaddrinfo", slow)
+    settings = RedisSettings(dsn=SecretStr("redis://gone:6379/0"), connect_timeout_s=0.1)
+    client = create_redis_client(settings)
+    try:
+        outcomes = await asyncio.gather(*(client.ping() for _ in range(30)), return_exceptions=True)
+    finally:
+        release.set()
+
+    assert {type(outcome) for outcome in outcomes} == {RedisTimeoutError}
+    assert len(threads) == 1  # one lookup, shared by them all...
+    assert threads[0].startswith("name-check")  # ...and not on the loop's threads
 
 
 async def test_lifespan_creates_the_client_and_closes_it(

@@ -1,0 +1,64 @@
+# What the chaos suite changes in docker-compose.yml, which it extends:
+#   docker compose -p llm-gateway-chaos -f docker-compose.yml -f tests/chaos/compose.yml
+#
+# Its own project name, image tags, ports and volumes, so it runs next to a dev stack and
+# never touches its data.
+
+x-gateway: &gateway
+  image: llm-reliability-gateway:chaos
+  restart: "no"                       # what a test kills stays dead until it says so
+  environment: &gateway-environment
+    GATEWAY_MOCK__BASE_URL: http://mock-a:9000/v1
+    # The backup provider: the real OpenAI adapter, talking to the second mock.
+    GATEWAY_OPENAI__BASE_URL: http://mock-b:9000/v1
+    GATEWAY_OPENAI__API_KEY: chaos
+    GATEWAY_TRACING__ENABLED: "false"   # there is no Jaeger here
+    # Out of the way, except for keys given a limit of their own.
+    GATEWAY_RATE_LIMIT__DEFAULT_RPM: 10000000
+    GATEWAY_RATE_LIMIT__DEFAULT_TPM: 1000000000
+    GATEWAY_RATE_LIMIT__REDIS_RETRY_S: 1
+    # Reservations of a killed gateway are released soon enough to wait for.
+    GATEWAY_BUDGETS__RESERVATION_MARGIN_S: 3
+    GATEWAY_BUDGETS__REAPER_INTERVAL_S: 1
+  volumes:
+    - ./tests/chaos/.run/config:/app/config:ro
+
+services:
+  gateway:
+    <<: *gateway
+    ports: !override ["127.0.0.1:18000:8000"]
+
+  # A second instance: the same service again.
+  gateway-b:
+    extends:
+      file: docker-compose.yml
+      service: gateway
+    <<: *gateway
+    build: !reset null                # the gateway service builds the image for both
+    ports: !override ["127.0.0.1:18001:8000"]
+    depends_on:
+      gateway:
+        condition: service_started
+
+  migrate:
+    image: llm-reliability-gateway:chaos
+
+  usage-worker:
+    image: llm-reliability-gateway:chaos
+    environment:
+      GATEWAY_USAGE__WORKER__RETRY_S: 1
+      GATEWAY_USAGE__WORKER__BLOCK_S: 1
+
+  mock-a:
+    image: llm-reliability-gateway-mock:chaos
+    ports: !override ["127.0.0.1:19101:9000"]
+
+  mock-b:
+    image: llm-reliability-gateway-mock:chaos
+    ports: !override ["127.0.0.1:19102:9000"]
+
+  postgres:
+    ports: !reset []
+
+  redis:
+    ports: !reset []

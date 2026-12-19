@@ -156,6 +156,7 @@ def create_app(
     # must not try to build one response schema from the union.
     @app.post("/v1/chat/completions", response_model=None)
     async def chat_completions(request: ChatCompletionRequest, http_request: Request) -> Response:
+        app.state.stream_stats.requests += 1
         try:
             config = config_for_request(current_defaults(), http_request.headers)
         except InvalidFaultHeaderError as exc:

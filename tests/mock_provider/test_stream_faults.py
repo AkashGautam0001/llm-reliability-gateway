@@ -128,13 +128,22 @@ async def test_client_disconnect_cancels_the_stream(live: httpx2.AsyncClient) ->
     while (await stats(live))["cancelled"] == 0:
         assert time.monotonic() < deadline, "the stream was never cancelled"
         await asyncio.sleep(0.05)
-    assert await stats(live) == {"started": 1, "completed": 0, "cut": 0, "cancelled": 1}
+    seen = await stats(live)
+    assert (seen["started"], seen["completed"], seen["cut"], seen["cancelled"]) == (1, 0, 0, 1)
+    assert seen["events"] < EVENTS_IN_STREAM
 
 
 async def test_completed_stream_is_counted(live: httpx2.AsyncClient) -> None:
     await read_stream(live, {})
 
-    assert await stats(live) == {"started": 1, "completed": 1, "cut": 0, "cancelled": 0}
+    assert await stats(live) == {
+        "requests": 1,
+        "events": EVENTS_IN_STREAM,
+        "started": 1,
+        "completed": 1,
+        "cut": 0,
+        "cancelled": 0,
+    }
 
 
 # --- in-process: exact delays and headers --------------------------------------------
@@ -192,6 +201,8 @@ async def test_stats_reset(mock_client: httpx2.AsyncClient) -> None:
 
     assert (await mock_client.get("/_mock/stats")).json()["completed"] == 1
     assert (await mock_client.delete("/_mock/stats")).json() == {
+        "requests": 0,
+        "events": 0,
         "started": 0,
         "completed": 0,
         "cut": 0,
@@ -221,7 +232,7 @@ async def test_cut_beyond_the_end_never_fires() -> None:
     events = await collect(sse_stream([b"a", b"b"], pacing=StreamPacing(cut_after=5), stats=stats_))
 
     assert events == [b"a", b"b"]
-    assert stats_ == StreamStats(started=1, completed=1)
+    assert stats_ == StreamStats(events=2, started=1, completed=1)
 
 
 async def test_cancellation_is_counted_and_not_swallowed() -> None:
@@ -239,7 +250,7 @@ async def test_cancellation_is_counted_and_not_swallowed() -> None:
 
     with pytest.raises(asyncio.CancelledError):
         await task  # still cancelled: the generator did not swallow it
-    assert stats_ == StreamStats(started=1, cancelled=1)
+    assert stats_ == StreamStats(events=1, started=1, cancelled=1)
 
 
 async def test_closing_the_generator_early_counts_as_cancelled() -> None:

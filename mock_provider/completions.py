@@ -92,12 +92,13 @@ def stream_chunks(request: ChatCompletionRequest, *, created: int) -> Iterator[C
     """
     reply = build_reply(request)
     with_usage = request.wants_stream_usage()
+    id_ = completion_id(request)  # once: it hashes the whole request
 
     def chunk(
         delta: dict[str, str], finish_reason: Literal["stop", "length"] | None = None
     ) -> ChatCompletionChunk:
         return ChatCompletionChunk(
-            id=completion_id(request),
+            id=id_,
             created=created,
             model=request.model,
             choices=[ChunkChoice(index=0, delta=delta, finish_reason=finish_reason)],
@@ -109,7 +110,7 @@ def stream_chunks(request: ChatCompletionRequest, *, created: int) -> Iterator[C
     yield chunk({}, finish_reason=reply.finish_reason)
     if with_usage:
         yield ChatCompletionChunk(
-            id=completion_id(request),
+            id=id_,
             created=created,
             model=request.model,
             choices=[],

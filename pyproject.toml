@@ -113,6 +113,9 @@ asyncio_default_fixture_loop_scope = "function"
 filterwarnings = ["error"]
 markers = [
     "live: calls a real provider API; skipped unless pytest runs with --live",
+    "chaos: breaks a whole compose stack; skipped unless pytest runs with --chaos",
+    "slow: a chaos scenario that takes most of a minute or more; not run in CI",
+    "scenario(number, name, expected): which chaos scenario a test is, for the results file",
 ]
 
 [tool.coverage.run]

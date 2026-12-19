@@ -23,9 +23,12 @@ class InjectedStreamCut(ConnectionResetError):
 
 @dataclass
 class StreamStats:
-    """How streams ended. Lets tests check, for example, that a gateway really stops
-    reading from the provider when its own client goes away."""
+    """What reached this provider, and how streams ended. Lets tests check, for example,
+    how many calls a gateway really makes, or that it stops reading when its own client
+    goes away."""
 
+    requests: int = 0  # every chat request, streamed or not, failed or not
+    events: int = 0  # stream events sent
     started: int = 0
     completed: int = 0
     cut: int = 0
@@ -72,6 +75,7 @@ async def sse_stream(
             if delay:
                 await sleep(delay)
             yield event
+            stats.events += 1
         outcome = "completed"
     finally:
         # Never catch CancelledError just to swallow it: the task must still end as

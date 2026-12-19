@@ -4,6 +4,9 @@ Both are created once, in the app's lifespan. An engine per request would open a
 connection pool, and a TCP plus auth handshake, for every call.
 """
 
+from typing import Any
+
+import asyncpg  # type: ignore[import-untyped]
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -12,7 +15,19 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
+from gateway.names import NameCheck
 from gateway.settings import DatabaseSettings
+
+_name_resolves = NameCheck()
+
+
+async def _connect(*args: Any, **kwargs: Any) -> Any:
+    """``asyncpg.connect``, once the server's name is known to resolve: requests waiting for
+    a database that is gone must not hold up the lookups of providers (see ``NameCheck``)."""
+    host = kwargs.get("host")
+    if isinstance(host, str) and not host.startswith("/"):  # a path is a unix socket
+        await _name_resolves(host, int(kwargs.get("port") or 5432))
+    return await asyncpg.connect(*args, **kwargs)
 
 
 def create_db_engine(settings: DatabaseSettings) -> AsyncEngine:
@@ -27,6 +42,7 @@ def create_db_engine(settings: DatabaseSettings) -> AsyncEngine:
         # Check a pooled connection before handing it out, so a Postgres restart costs
         # one cheap round-trip rather than an error on the next request.
         pool_pre_ping=True,
+        connect_args={"async_creator_fn": _connect},
     )
 
 

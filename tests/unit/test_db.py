@@ -1,5 +1,9 @@
 """The database layer without a database: engine settings, schema shape, lifespan wiring."""
 
+import asyncio
+import socket
+import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -9,7 +13,15 @@ from sqlalchemy.schema import CreateTable
 
 from gateway.api.dependencies import get_session
 from gateway.auth.authenticator import Authenticator
-from gateway.db import ApiKey, AuditLog, Base, Tenant, create_db_engine, create_session_factory
+from gateway.db import (
+    ApiKey,
+    AuditLog,
+    Base,
+    Tenant,
+    create_db_engine,
+    create_session_factory,
+    ping_database,
+)
 from gateway.settings import DatabaseSettings
 
 
@@ -29,6 +41,30 @@ def test_engine_uses_asyncpg_and_the_pool_settings() -> None:
     assert engine.pool._max_overflow == 2  # type: ignore[attr-defined]
     assert engine.pool._timeout == 1.5  # type: ignore[attr-defined]
     assert engine.pool._pre_ping is True
+
+
+async def test_a_slow_lookup_of_the_database_holds_up_no_other_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """However many requests want it, the event loop's own lookup threads stay free."""
+    threads: list[str] = []
+
+    def slow(*_: object) -> None:
+        threads.append(threading.current_thread().name)
+        time.sleep(0.3)
+        raise socket.gaierror(-2, "Name or service not known")
+
+    monkeypatch.setattr("gateway.names.socket.getaddrinfo", slow)
+    dsn = "postgresql+asyncpg://gw:pw@gone:5432/gw"
+    engine = create_db_engine(DatabaseSettings(dsn=dsn, pool_size=5))  # type: ignore[arg-type]
+
+    outcomes = await asyncio.gather(
+        *(ping_database(engine) for _ in range(5)), return_exceptions=True
+    )
+
+    assert {type(outcome) for outcome in outcomes} == {socket.gaierror}
+    assert len(threads) == 1  # one lookup, shared by them all...
+    assert threads[0].startswith("name-check")  # ...and not on the loop's threads
 
 
 def test_engine_repr_hides_the_password() -> None:

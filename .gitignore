@@ -16,6 +16,8 @@ dist/
 .coverage
 .coverage.*
 htmlcov/
+chaos-results.json
+tests/chaos/.run/
 coverage.xml
 
 # Environment and secrets

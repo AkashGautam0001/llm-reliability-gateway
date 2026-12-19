@@ -72,6 +72,34 @@ jobs:
         timeout-minutes: 1
         run: uv run pytest tests/integration --no-cov --durations=5
 
+  chaos:
+    name: Chaos suite (fast scenarios)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Break things, and check what callers see
+        run: uv run pytest tests/chaos --chaos --no-cov -m "not slow"
+
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chaos-results
+          path: chaos-results.json
+          if-no-files-found: error
+
   docker:
     name: Docker image and compose
     runs-on: ubuntu-latest
