@@ -111,3 +111,16 @@ async def test_readyz_is_documented_with_both_outcomes(client: httpx2.AsyncClien
 
     responses = schema["paths"]["/readyz"]["get"]["responses"]
     assert set(responses) == {"200", "503"}
+
+
+async def test_a_gateway_that_is_shutting_down_is_not_ready(
+    started: FastAPI, client: httpx2.AsyncClient
+) -> None:
+    started.state.readiness_probes = {"postgres": up, "redis": up}
+    started.state.draining = True
+
+    response = await client.get("/readyz")
+
+    assert response.status_code == 503
+    assert response.json() == {"status": "draining", "checks": {}}
+    assert (await client.get("/healthz")).status_code == 200  # alive: don't restart it

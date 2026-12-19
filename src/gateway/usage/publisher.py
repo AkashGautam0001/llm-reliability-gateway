@@ -37,7 +37,7 @@ class UsageSink(Protocol):
 
 @dataclass(slots=True)
 class PublisherStats:
-    """Counts since startup, for tests now and metrics later."""
+    """Counts since startup, reported by ``/metrics``."""
 
     published: int = 0
     failed: int = 0  # the XADD raised: Redis down, slow, or refusing

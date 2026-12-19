@@ -200,13 +200,14 @@ async def test_non_streamed_requests_have_no_stream_outcome(
 async def test_streaming_needs_a_streaming_model(app: FastAPI, client: httpx2.AsyncClient) -> None:
     """The route asks the router for streaming-capable candidates only."""
     calls: list[bool] = []
-    real = app.state.router.candidates
+    router = app.state.config_manager.current.router
+    real = router.candidates
 
     def spy(alias: str, request: Any, *, streaming: bool = False) -> Any:
         calls.append(streaming)
         return real(alias, request, streaming=streaming)
 
-    app.state.router.candidates = spy
+    router.candidates = spy
     fake = FakeProvider(name="mock")
     app.dependency_overrides[get_providers] = lambda: {"mock": fake}
 

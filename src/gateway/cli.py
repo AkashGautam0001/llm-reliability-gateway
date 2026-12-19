@@ -1,4 +1,4 @@
-"""``gateway``: the admin command line. Tenants, keys and budgets, without an admin HTTP API.
+"""``gateway``: the admin command line. Tenants, keys, budgets and config checks.
 
     gateway tenants create acme
     gateway keys create --tenant acme --name ci --alias fast --rpm 120
@@ -9,10 +9,12 @@
     gateway budgets list --tenant acme
     gateway budgets remove --tenant acme --period monthly
     gateway worker usage
+    gateway config validate config/routing.yaml --pricing config/pricing.yaml
 
-It talks to the database in the settings (``GATEWAY_DATABASE__DSN``), and issues keys
-for the configured ``GATEWAY_ENV``, hashed with ``GATEWAY_AUTH__KEY_PEPPER``: run it with
-the same environment as the gateway the keys are for. In compose:
+``config validate`` only reads the files it is given. The rest talks to the database in
+the settings (``GATEWAY_DATABASE__DSN``), and issues keys for the configured
+``GATEWAY_ENV``, hashed with ``GATEWAY_AUTH__KEY_PEPPER``: run it with the same
+environment as the gateway the keys are for. In compose:
 ``docker compose exec gateway gateway keys list``.
 
 Output for scripts goes to stdout (a new key, the list); messages go to stderr.
@@ -23,6 +25,7 @@ import contextlib
 import getpass
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Annotated, NoReturn
 
 import typer
@@ -33,7 +36,11 @@ from gateway.admin import service
 from gateway.admin.service import AdminError, BudgetInfo, KeyInfo
 from gateway.core.budgets import BudgetPeriod
 from gateway.core.logging import configure_logging
+from gateway.cost import PricingConfigError, load_price_table
 from gateway.db import create_db_engine, create_session_factory
+from gateway.live_config import unpriced_models
+from gateway.providers import PROVIDER_NAMES
+from gateway.routing import RoutingConfigError, load_routing_config
 from gateway.settings import get_settings
 from gateway.usage.worker import run_usage_worker
 
@@ -52,6 +59,8 @@ worker = typer.Typer(help="Run the gateway's background workers.", no_args_is_he
 app.add_typer(keys, name="keys")
 app.add_typer(budgets, name="budgets")
 app.add_typer(worker, name="worker")
+config = typer.Typer(help="Check the gateway's config files.", no_args_is_help=True)
+app.add_typer(config, name="config")
 
 
 def default_actor() -> str:
@@ -312,6 +321,35 @@ def usage_worker() -> None:
     configure_logging(settings.log)
     with contextlib.suppress(KeyboardInterrupt):
         asyncio.run(run_usage_worker(settings))
+
+
+# --- config -----------------------------------------------------------------------------------
+
+
+@config.command("validate")
+def validate_config(
+    file: Annotated[Path, typer.Argument(help="The routing config, e.g. config/routing.yaml.")],
+    pricing: Annotated[
+        Path | None, typer.Option(help="Also check this price table, and that it prices FILE.")
+    ] = None,
+) -> None:
+    """Check a routing config as the gateway would, without one running. Exits 1, listing
+    every problem, if it can't be used.
+
+    Needs no environment, so it can't tell whether a provider's API key is set: a gateway
+    without that key still refuses a config naming the provider.
+    """
+    try:
+        routing = load_routing_config(file, known_providers=PROVIDER_NAMES)
+        prices = None if pricing is None else load_price_table(pricing)
+    except (RoutingConfigError, PricingConfigError) as error:
+        fail(str(error))
+    typer.echo(f"{file}: valid (version {routing.version}).", err=True)
+    if prices is None:
+        return
+    typer.echo(f"{pricing}: valid (version {prices.version}).", err=True)
+    for provider, model in unpriced_models(routing, prices):
+        typer.echo(f"warning: {provider}/{model} has no price in force now.", err=True)
 
 
 def main() -> None:

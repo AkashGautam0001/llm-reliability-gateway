@@ -4,13 +4,14 @@ import asyncio
 import contextlib
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
 from functools import partial
 
 from fastapi import Depends, FastAPI
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.trace import NoOpTracer
 
 from gateway import __version__
-from gateway.api import chat, health, models, usage
+from gateway.api import admin, chat, health, metrics, models, usage
 from gateway.api.dependencies import authenticate
 from gateway.api.errors import register_exception_handlers
 from gateway.api.limits import BodySizeLimitMiddleware
@@ -22,13 +23,13 @@ from gateway.cache.coalesce import Singleflight
 from gateway.cache.store import CachedCompletion, RedisResponseCache
 from gateway.core.clock import SYSTEM_CLOCK
 from gateway.core.logging import configure_logging, get_logger
-from gateway.cost import load_price_table, unpriced
 from gateway.db import create_db_engine, create_session_factory, ping_database
 from gateway.idempotency import RedisIdempotencyStore
 from gateway.limits import DegradingRateLimiter, LocalRateLimiter, RateLimiter
 from gateway.limits.budget import BudgetLedger
 from gateway.limits.reaper import BudgetReaper
 from gateway.limits.tokens import warm_up as warm_up_tokenizer
+from gateway.live_config import ConfigManager
 from gateway.providers import Provider
 from gateway.providers.anthropic import AnthropicProvider
 from gateway.providers.http import create_http_client
@@ -36,11 +37,15 @@ from gateway.providers.mock import MockProvider
 from gateway.providers.openai import OpenAIProvider
 from gateway.redis import create_redis_client, ping_redis
 from gateway.resilience.admission import AdmissionLimiter
-from gateway.resilience.breaker import BreakerRegistry
-from gateway.resilience.bulkhead import Bulkheads
-from gateway.resilience.retry_budget import RetryBudgets
-from gateway.routing import Router, load_routing_config
 from gateway.settings import Settings, get_settings
+from gateway.telemetry.metrics import GatewayMetrics
+from gateway.telemetry.tracing import (
+    TRACER_NAME,
+    create_tracer_provider,
+    instrument_app,
+    instrument_http_client,
+    start_export,
+)
 from gateway.usage import RedisUsagePublisher
 from gateway.usage.repository import SqlUsageRepository
 
@@ -48,6 +53,10 @@ log = get_logger("gateway.startup")
 
 # How long shutdown waits for a reaper round in progress, before cancelling it.
 REAPER_STOP_TIMEOUT_S = 5.0
+
+# How long shutdown waits for requests that were cancelled (the drain timed out) to settle
+# their reservations and record their usage.
+REQUEST_SETTLE_TIMEOUT_S = 5.0
 
 
 @asynccontextmanager
@@ -58,6 +67,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     Shared clients (httpx, Redis, the database) are created and closed here.
     """
     settings: Settings = app.state.settings
+    tracer_provider: TracerProvider | None = app.state.tracer_provider
+    if tracer_provider is not None:
+        # Here, not in create_app: this starts the exporter's thread.
+        start_export(tracer_provider, settings.tracing)
     # The database engine is a connection pool; creating it opens no connection, so the
     # app starts even while Postgres is still coming up.
     db_engine = create_db_engine(settings.database)
@@ -127,6 +140,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         # are reused across requests. `async with` closes them all on shutdown.
         async with create_http_client(settings.http) as http_client:
             app.state.http_client = http_client
+            if tracer_provider is not None:
+                instrument_http_client(http_client, tracer_provider)
             # Adapters by name; the routing config may only name these.
             providers: dict[str, Provider] = {"mock": MockProvider(http_client, settings.mock)}
             # Real providers only when their key is configured. A routing config that names
@@ -136,23 +151,21 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             if settings.anthropic.api_key is not None:
                 providers["anthropic"] = AnthropicProvider(http_client, settings.anthropic)
             app.state.providers = providers
-            # Fail fast: an invalid routing config stops startup with every problem listed,
-            # rather than surfacing as errors on the first requests.
-            config = load_routing_config(settings.routing_config, known_providers=providers.keys())
-            app.state.router = Router(config)
-            # The same for prices: a broken price table stops startup. A routed model
-            # without a price doesn't (its requests can't be costed); it is logged.
-            prices = load_price_table(settings.pricing_config)
-            app.state.prices = prices
-            routed = [(p, m) for p, models in config.models.items() for m in models]
-            for provider, model in unpriced(prices, routed, datetime.now(UTC)):
-                log.warning("price_missing", provider=provider, model=model)
-            # Breakers must outlive requests to be any use: one registry for the app's life.
-            app.state.breakers = BreakerRegistry(config.breaker, clock=app.state.clock)
-            # The same for retry budgets: they count retries across all requests.
-            app.state.retry_budgets = RetryBudgets(config.retry, clock=app.state.clock)
-            # And bulkheads: they count calls in flight across all requests.
-            app.state.bulkheads = Bulkheads(config.bulkhead)
+            # Fail fast: an invalid routing config or price table stops startup with every
+            # problem listed, rather than surfacing as errors on the first requests. What
+            # is built from them (breakers, retry budgets and bulkheads included) lives
+            # in the manager, across requests, until POST /v1/admin/config/reload.
+            manager = ConfigManager(
+                settings.routing_config,
+                settings.pricing_config,
+                known_providers=providers.keys(),
+                clock=app.state.clock,
+            )
+            app.state.config_manager = manager
+            app.state.metrics.watch(
+                config=lambda: manager.current,
+                usage=None if usage_publisher is None else usage_publisher.stats,
+            )
             # Releases budget reservations whose request died without settling them. A
             # task of the app's own, started last: nothing before it can fail and leave
             # it running.
@@ -164,6 +177,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 reaper_task = asyncio.create_task(reaper.run(), name="budget-reaper")
             app.state.budget_reaper = reaper_task
             yield
+            # The server has finished or cancelled every request. A cancelled one is still
+            # settling, with the clients closed below, so wait for it. Then the shared
+            # calls nobody is waiting for any more.
+            if not await app.state.admission.wait_idle(REQUEST_SETTLE_TIMEOUT_S):
+                log.warning("requests_abandoned", in_flight=app.state.admission.in_flight)
+            await app.state.coalescer.aclose()
     finally:
         try:
             # The reaper first: it uses Redis, which is closed last. Asked to stop, so a
@@ -181,7 +200,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             await db_engine.dispose()
         finally:
             # Redis last, and whatever failed above: the two pools are independent.
-            await redis_client.aclose()
+            try:
+                await redis_client.aclose()
+            finally:
+                # Sends the spans still buffered. In a thread: it blocks, and a collector
+                # that is down would hold the event loop for its whole timeout.
+                if tracer_provider is not None:
+                    await asyncio.to_thread(tracer_provider.shutdown)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -203,13 +228,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
     app.state.clock = SYSTEM_CLOCK  # tests override get_clock instead
+    app.state.metrics = GatewayMetrics()
+    app.state.draining = False  # set by the server once it has been told to stop
     register_exception_handlers(app)
     app.include_router(health.router)
-    # Every /v1 route needs an API key; the health probes don't, so probes need no secret.
+    app.include_router(metrics.router)
+    # Every /v1 route needs an API key; the health probes and metrics don't, so neither
+    # an orchestrator nor Prometheus needs a secret.
     authenticated = [Depends(authenticate)]
     app.include_router(chat.router, dependencies=authenticated)
     app.include_router(models.router, dependencies=authenticated)
     app.include_router(usage.router, dependencies=authenticated)
+    app.include_router(admin.router, dependencies=authenticated)
     # One limiter for the app's life, in app.state so tests can watch it.
     overload = settings.overload
     app.state.admission = AdmissionLimiter(
@@ -224,6 +254,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         LoadSheddingMiddleware, limiter=app.state.admission, retry_after_s=overload.retry_after_s
     )
     app.add_middleware(RequestContextMiddleware)
+    # Outside all of them, so even a shed request has a trace id in its log line.
+    tracing = settings.tracing
+    app.state.tracer_provider = None
+    app.state.tracer = NoOpTracer()
+    if tracing.enabled:
+        provider = create_tracer_provider(tracing, env=settings.env)
+        instrument_app(app, provider)
+        app.state.tracer_provider = provider
+        app.state.tracer = provider.get_tracer(TRACER_NAME, __version__)
     return app
 
 

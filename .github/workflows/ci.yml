@@ -19,9 +19,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
           python-version: "3.12"
           enable-cache: true
@@ -38,6 +40,9 @@ jobs:
       - name: Mypy
         run: uv run mypy src mock_provider
 
+      - name: Routing and pricing configs
+        run: uv run gateway config validate config/routing.yaml --pricing config/pricing.yaml
+
   test:
     name: Tests (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
@@ -47,9 +52,11 @@ jobs:
       matrix:
         python-version: ["3.12"]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
           python-version: ${{ matrix.python-version }}
           enable-cache: true
@@ -70,7 +77,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Build and start the stack
         run: docker compose up --build --wait --wait-timeout 120
@@ -87,6 +96,13 @@ jobs:
             docker compose exec -T gateway python -c \
               "import urllib.request; urllib.request.urlopen('http://$host:9000/healthz', timeout=5)"
           done
+
+      - name: Prometheus scrapes the gateway, and Grafana has the dashboard
+        run: |
+          up='http://localhost:9090/api/v1/query?query=up%7Bjob%3D%22gateway%22%7D%20%3D%3D%201'
+          timeout 30 sh -c "until curl -fsS '$up' | grep -q '\"job\":\"gateway\"'; do sleep 1; done"
+          curl --fail --silent --show-error --output /dev/null \
+            http://localhost:3000/api/dashboards/uid/llm-gateway
 
       - name: Container logs
         if: failure()

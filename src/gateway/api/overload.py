@@ -13,7 +13,7 @@ connection, a bulkhead slot) are actually free.
 Health checks are exempt: an orchestrator that sees a busy gateway fail its liveness
 probe would restart it, turning overload into an outage. Readiness too: a busy gateway
 failing it would be taken out of rotation, piling its load onto the others until they
-fail it as well.
+fail it as well. Metrics too: they are how anyone sees the overload.
 """
 
 from collections.abc import Collection
@@ -24,7 +24,7 @@ from gateway.api.errors import error_response
 from gateway.core.errors import OverloadedError
 from gateway.resilience.admission import AdmissionLimiter
 
-EXEMPT_PATHS: frozenset[str] = frozenset({"/healthz", "/readyz"})
+EXEMPT_PATHS: frozenset[str] = frozenset({"/healthz", "/readyz", "/metrics"})
 
 
 class LoadSheddingMiddleware:

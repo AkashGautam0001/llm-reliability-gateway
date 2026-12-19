@@ -28,7 +28,7 @@ class HealthResponse(BaseModel):
 
 
 class ReadinessResponse(BaseModel):
-    status: Literal["ready", "not_ready"]
+    status: Literal["ready", "not_ready", "draining"]
     checks: dict[str, CheckStatus]
 
 
@@ -51,7 +51,13 @@ async def readyz(request: Request, response: Response) -> ReadinessResponse:
 
     The checks run concurrently, each under its own timeout, so the probe answers
     within one timeout however many dependencies hang.
+
+    While the gateway shuts down it is 503 ``draining``, with no checks made.
     """
+    if request.app.state.draining:
+        # Whatever the dependencies say: this instance is about to go away.
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+        return ReadinessResponse(status="draining", checks={})
     probes: Mapping[str, ReadinessProbe] = request.app.state.readiness_probes
     timeout_s: float = request.app.state.settings.readiness.timeout_s
     results = await asyncio.gather(

@@ -1,0 +1,17 @@
+# Secret scanning (gitleaks): its own rules, less the fake values below.
+#
+# Exact values, never paths: a real key pasted into a test must still be found. If
+# gitleaks finds a real one, revoke it first. It stays in the git history, and anyone who
+# has cloned the repository has it.
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Made-up values in tests"
+regexTarget = "secret"
+regexes = [
+    '''^sk-test-0123456789abcdef$''',               # a provider key
+    '''^8a1f6a0e-2b7c-4c1d-9a55-0d3c1e9b7f42$''',   # an idempotency key
+    '''^0123456789ab$''',                           # a gateway key's public prefix
+]

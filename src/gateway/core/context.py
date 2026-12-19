@@ -12,6 +12,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import Literal
 
 from gateway.auth.principal import Principal
 from gateway.core.deadline import Deadline
@@ -131,6 +132,10 @@ class RequestContext:
     # off, Redis unreachable, or the request never got that far).
     request_limit: RateLimitState | None = None
     token_limit: RateLimitState | None = None
+    # For a request refused by a limit, which one: "requests" or "tokens" per minute, or
+    # the scope of the spending budget it didn't fit in ("key" or "tenant").
+    rate_limited_by: Literal["requests", "tokens"] | None = None
+    over_budget_of: str | None = None
     # What the response cache did ("HIT", "MISS", "BYPASS"), and for a bypass why; None
     # when the cache is off.
     cache: str | None = None

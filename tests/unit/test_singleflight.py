@@ -125,3 +125,27 @@ async def test_an_error_nobody_waits_for_is_not_reported_as_unretrieved(
 
     assert len(flights) == 0
     assert "never retrieved" not in caplog.text
+
+
+async def test_closing_cancels_the_calls_still_running_and_waits_for_them() -> None:
+    flights = Singleflight[str]()
+    cleaned_up = False
+
+    async def call() -> str:
+        nonlocal cleaned_up
+        try:
+            await asyncio.sleep(60)
+        finally:
+            await asyncio.sleep(0)  # closing a connection takes a moment
+            cleaned_up = True
+        return "never"
+
+    flight = flights.join("key", call)
+    await asyncio.sleep(0)
+
+    await flights.aclose()
+
+    assert flight.task.cancelled()
+    assert cleaned_up
+    assert len(flights) == 0
+    await flights.aclose()  # with nothing running, a no-op

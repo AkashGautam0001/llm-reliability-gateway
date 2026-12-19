@@ -153,7 +153,8 @@ class BudgetLedger:
                     f"Spending budget reached: {describe(budget)} "
                     f"(${format_usd(budget.limit_usd)}) has ${format_usd(from_nanos(left_nanos))}"
                     f" left, and this request may cost up to ${format_usd(estimate)}. "
-                    "A lower max_tokens lowers that worst case."
+                    "A lower max_tokens lowers that worst case.",
+                    scope=budget.scope.value,
                 )
             case _:  # pragma: no cover - only if the script and this code disagree
                 msg = f"unexpected reply from {BUDGET_RESERVE!r}: {reply!r}"

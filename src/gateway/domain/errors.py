@@ -32,6 +32,7 @@ class ProviderError(Exception):
         status: int | None = None,
         retry_after_s: float | None = None,
         upstream_request_id: str | None = None,
+        timeout: str | None = None,
     ) -> None:
         super().__init__(message)
         self.category = category
@@ -41,6 +42,9 @@ class ProviderError(Exception):
         self.retry_after_s = retry_after_s
         # The provider's own id for the failed request: what their support will ask for.
         self.upstream_request_id = upstream_request_id
+        # For TIMEOUT, which limit was hit: "connect", "read", "total", "ttft", "idle" or
+        # "deadline" (the request's own, when less was left than the limit allows).
+        self.timeout = timeout
 
     def __repr__(self) -> str:
         return (

@@ -60,6 +60,15 @@ class Singleflight[T]:
         self._calls[key] = task
         return Flight(task, leader=True)
 
+    async def aclose(self) -> None:
+        """On shutdown, once no request is left: cancel the calls still running (their
+        callers have gone) and wait until each has let go of its connection."""
+        tasks = list(self._calls.values())
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.wait(tasks)
+
     async def _run(self, key: str, call: Callable[[], Awaitable[T]]) -> T:
         try:
             return await call()

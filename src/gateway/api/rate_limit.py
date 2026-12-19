@@ -47,6 +47,8 @@ async def enforce_rate_limit(
     # On the context, the middleware puts it in the response's headers: a 200's and a 429's.
     if (context := current_request_context()) is not None:
         context.request_limit = _state(decision)
+        if not decision.allowed:
+            context.rate_limited_by = "requests"
     if not decision.allowed:
         raise RateLimitedError(
             f"Rate limit reached: {rpm} requests per minute for this API key.",
@@ -76,6 +78,8 @@ async def reserve_tokens(
     )
     if (context := current_request_context()) is not None:
         context.token_limit = _state(decision)
+        if reservation is None:
+            context.rate_limited_by = "tokens"
     if reservation is None:
         raise RateLimitedError(
             f"Rate limit reached: {tpm} tokens per minute for this API key.",

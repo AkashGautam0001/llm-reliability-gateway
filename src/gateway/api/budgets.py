@@ -16,9 +16,9 @@ from fastapi import Request
 from redis.exceptions import RedisError
 
 from gateway.auth.principal import Principal
-from gateway.core.context import get_request_id
+from gateway.core.context import current_request_context, get_request_id
 from gateway.core.deadline import Deadline
-from gateway.core.errors import BudgetUnavailableError, ModelNotPricedError
+from gateway.core.errors import BudgetExceededError, BudgetUnavailableError, ModelNotPricedError
 from gateway.core.logging import get_logger
 from gateway.cost import PriceTable, cost_usd
 from gateway.domain import ChatRequest, Usage
@@ -97,6 +97,10 @@ async def reserve_budget(
             ttl_s=deadline.remaining() + settings.budgets.reservation_margin_s,
             request_id=get_request_id() or "",
         )
+    except BudgetExceededError as exc:
+        if (context := current_request_context()) is not None:
+            context.over_budget_of = exc.scope
+        raise
     except RedisError as exc:
         log.warning("budget_unavailable", error_type=type(exc).__name__)
         raise BudgetUnavailableError from None

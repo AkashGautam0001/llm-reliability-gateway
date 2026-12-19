@@ -73,7 +73,7 @@ async def test_client_is_closed_even_if_startup_fails(
     async def spy(self: object) -> None:
         closed.append(True)
 
-    monkeypatch.setattr("gateway.main.load_routing_config", broken_config)
+    monkeypatch.setattr("gateway.live_config.load_routing_config", broken_config)
     monkeypatch.setattr(Redis, "aclose", spy)
 
     with pytest.raises(RuntimeError, match="bad routing config"):

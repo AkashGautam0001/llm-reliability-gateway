@@ -73,6 +73,14 @@ class PriceTable:
     def __repr__(self) -> str:
         return f"PriceTable(version={self.version}, models={len(self._histories)})"
 
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, PriceTable):
+            return NotImplemented
+        return self.version == other.version and self._histories == other._histories
+
+    def __hash__(self) -> int:
+        return hash((self.version, self.models))
+
     @property
     def models(self) -> frozenset[tuple[str, str]]:
         """Every (provider, model) with at least one price, current or not."""
@@ -221,6 +229,9 @@ def load_price_table(path: Path) -> PriceTable:
         text = path.read_text(encoding="utf-8")
     except OSError as exc:
         msg = f"cannot read price table {path}: {exc.strerror or exc}"
+        raise PricingConfigError(msg) from None
+    except UnicodeDecodeError as exc:
+        msg = f"price table {path} is not UTF-8 text: {exc}"
         raise PricingConfigError(msg) from None
     try:
         data = yaml.load(text, Loader=_DecimalLoader)  # noqa: S506 - a SafeLoader subclass

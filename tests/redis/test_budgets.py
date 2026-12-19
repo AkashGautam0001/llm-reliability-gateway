@@ -33,7 +33,8 @@ from gateway.main import create_app
 from gateway.settings import RedisSettings, Settings
 from tests.fakes import FakeProvider
 
-NOW = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)
+# Today, not a fixed date: Redis expires a past period's counters by its own clock.
+NOW = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
 TENANT, KEY = uuid.UUID(int=1), uuid.UUID(int=2)
 
 
@@ -201,7 +202,8 @@ async def test_counters_expire_a_grace_period_after_their_period_ends(
     await reservation.settle(Decimal("0.5"))
 
     c = BudgetCounters.for_period(daily, NOW)
-    expected_ms = int((datetime(2026, 12, 17, tzinfo=UTC) + COUNTER_GRACE).timestamp() * 1000)
+    midnight = NOW.replace(hour=0) + timedelta(days=1)
+    expected_ms = int((midnight + COUNTER_GRACE).timestamp() * 1000)
     assert await redis_client.pexpiretime(c.spent_key) == expected_ms
     assert await redis_client.pexpiretime(c.reserved_key) == expected_ms
 
@@ -331,6 +333,8 @@ async def test_a_request_whose_worst_case_does_not_fit_is_refused_before_the_cal
     assert error["retryable"] is False
     assert "the daily budget of this API key ($0.1) has $0.091 left" in error["message"]
     assert "retry-after" not in refused.headers
+    metrics = (await client.get("/metrics")).text
+    assert 'gateway_budget_rejections_total{scope="key"} 1.0' in metrics
     assert len(provider.calls) == 1  # the refused request never went upstream
     assert await key_budget(redis_client) == (COST, Decimal(0))
 

@@ -5,6 +5,7 @@ from typing import Annotated
 
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from opentelemetry.trace import Tracer
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from gateway.auth.authenticator import Authenticator
@@ -14,6 +15,7 @@ from gateway.core.context import RequestContext, current_request_context
 from gateway.core.deadline import DEADLINE_HEADER, Deadline, parse_deadline_header
 from gateway.core.errors import PermissionDeniedError
 from gateway.cost import PriceTable
+from gateway.live_config import ConfigManager, LiveConfig
 from gateway.providers import Provider
 from gateway.resilience.breaker import BreakerRegistry
 from gateway.resilience.bulkhead import Bulkheads
@@ -21,6 +23,7 @@ from gateway.resilience.executor import Executor
 from gateway.resilience.retry_budget import RetryBudgets
 from gateway.routing import Router
 from gateway.settings import Settings
+from gateway.telemetry.metrics import GatewayMetrics
 
 
 async def app_settings(request: Request) -> Settings:
@@ -45,18 +48,37 @@ async def get_providers(request: Request) -> Mapping[str, Provider]:
 ProvidersDep = Annotated[Mapping[str, Provider], Depends(get_providers)]
 
 
-async def get_router(request: Request) -> Router:
-    router: Router = request.app.state.router
-    return router
+async def get_config_manager(request: Request) -> ConfigManager:
+    manager: ConfigManager = request.app.state.config_manager
+    return manager
+
+
+ConfigManagerDep = Annotated[ConfigManager, Depends(get_config_manager)]
+
+
+async def live_config(manager: ConfigManagerDep) -> LiveConfig:
+    """The config this request uses, to its end, even if a reload replaces it meanwhile.
+
+    FastAPI runs a dependency once per request, so the router, prices, breakers, retry
+    budgets and bulkheads below all come from this one snapshot. Take them from there,
+    never from the manager: reading it twice could give parts of two configs.
+    """
+    return manager.current
+
+
+LiveConfigDep = Annotated[LiveConfig, Depends(live_config)]
+
+
+async def get_router(config: LiveConfigDep) -> Router:
+    return config.router
 
 
 RouterDep = Annotated[Router, Depends(get_router)]
 
 
-async def get_prices(request: Request) -> PriceTable:
-    """The price table loaded at startup. Tests swap it for prices of their own."""
-    prices: PriceTable = request.app.state.prices
-    return prices
+async def get_prices(config: LiveConfigDep) -> PriceTable:
+    """The price table in use. Tests swap it for prices of their own."""
+    return config.prices
 
 
 PricesDep = Annotated[PriceTable, Depends(get_prices)]
@@ -105,33 +127,47 @@ async def request_deadline(
 DeadlineDep = Annotated[Deadline, Depends(request_deadline)]
 
 
-async def get_breakers(request: Request) -> BreakerRegistry:
+async def get_breakers(config: LiveConfigDep) -> BreakerRegistry:
     """The app's circuit breakers, shared by all requests. Tests override it to use a
     small window or a fake clock."""
-    breakers: BreakerRegistry = request.app.state.breakers
-    return breakers
+    return config.breakers
 
 
 BreakersDep = Annotated[BreakerRegistry, Depends(get_breakers)]
 
 
-async def get_retry_budgets(request: Request) -> RetryBudgets:
+async def get_retry_budgets(config: LiveConfigDep) -> RetryBudgets:
     """The app's retry budgets, shared by all requests. Tests override it to use a small
     budget or a fake clock."""
-    budgets: RetryBudgets = request.app.state.retry_budgets
-    return budgets
+    return config.retry_budgets
 
 
 RetryBudgetsDep = Annotated[RetryBudgets, Depends(get_retry_budgets)]
 
 
-async def get_bulkheads(request: Request) -> Bulkheads:
+async def get_bulkheads(config: LiveConfigDep) -> Bulkheads:
     """The app's bulkheads, shared by all requests. Tests override it to use small ones."""
-    bulkheads: Bulkheads = request.app.state.bulkheads
-    return bulkheads
+    return config.bulkheads
 
 
 BulkheadsDep = Annotated[Bulkheads, Depends(get_bulkheads)]
+
+
+async def get_metrics(request: Request) -> GatewayMetrics:
+    metrics: GatewayMetrics = request.app.state.metrics
+    return metrics
+
+
+MetricsDep = Annotated[GatewayMetrics, Depends(get_metrics)]
+
+
+async def get_tracer(request: Request) -> Tracer:
+    """The app's tracer; one that does nothing when tracing is off."""
+    tracer: Tracer = request.app.state.tracer
+    return tracer
+
+
+TracerDep = Annotated[Tracer, Depends(get_tracer)]
 
 
 async def get_executor(
@@ -142,6 +178,8 @@ async def get_executor(
     breakers: BreakersDep,
     budgets: RetryBudgetsDep,
     bulkheads: BulkheadsDep,
+    metrics: MetricsDep,
+    tracer: TracerDep,
 ) -> Executor:
     """A fresh executor for this request, with the routing config's retry settings and
     the app's breakers, retry budgets and bulkheads.
@@ -156,6 +194,8 @@ async def get_executor(
         breakers=breakers,
         budgets=budgets,
         bulkheads=bulkheads,
+        metrics=metrics,
+        tracer=tracer,
     )
 
 

@@ -1,0 +1,18 @@
+# Loaded by Grafana at startup. The uid is fixed: the dashboard refers to it.
+#
+# No Jaeger datasource: Jaeger no longer serves the query API that Grafana's plugin calls.
+# The dashboard links to Jaeger's own UI instead.
+
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      timeInterval: 5s          # the scrape interval: $__rate_interval is derived from it
+      httpMethod: POST

@@ -230,7 +230,10 @@ def replay(app: FastAPI) -> Iterator[Replay]:
 async def test_lifespan_registers_openai_when_keyed(app: FastAPI) -> None:
     async with app.router.lifespan_context(app):
         assert set(app.state.providers) == {"mock", "openai"}
-        assert app.state.router.config.aliases["fast"].candidates[0].provider == "openai"
+        assert (
+            app.state.config_manager.current.router.config.aliases["fast"].candidates[0].provider
+            == "openai"
+        )
 
 
 async def test_sdk_through_the_gateway_to_recorded_openai(

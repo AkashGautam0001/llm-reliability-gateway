@@ -1,7 +1,8 @@
-"""Request context middleware: request ids, one access-log line and one usage event per
-request."""
+"""Request context middleware: request ids, one access-log line, the metrics and one
+usage event per request."""
 
 import structlog
+from opentelemetry import trace
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -9,18 +10,24 @@ from gateway.api.errors import internal_error_response
 from gateway.core.context import REQUEST_ID_HEADER, RequestContext, request_context_var
 from gateway.core.ids import is_valid_request_id, new_request_id
 from gateway.core.logging import get_logger
+from gateway.telemetry.metrics import GatewayMetrics
+from gateway.telemetry.tracing import describe_request
 from gateway.usage import UsageEvent, UsageSink
 
 access_log = get_logger("gateway.access")
 error_log = get_logger("gateway.errors")
+
+# The requests the metrics count. By path, not by route: a shed request, or one with a bad
+# key, never reaches the route, and those are the ones an error rate must include.
+CHAT_PATH = "/v1/chat/completions"
 
 
 class RequestContextMiddleware:
     """Give every request an id, put it in the logs and the response, and log the outcome.
 
     Once the response is finished (a stream's last byte sent, its tokens and budget
-    settled), it also hands the request's usage event to the app's ``usage_publisher``,
-    which sends it in the background.
+    settled), it also counts the request in the app's ``metrics``, and hands the request's
+    usage event to the app's ``usage_publisher``, which sends it in the background.
 
     It is also the last line of defence: an exception nothing else handled becomes a
     500 error envelope here, with the request id, and its traceback goes to the logs only.
@@ -48,6 +55,7 @@ class RequestContextMiddleware:
         context = RequestContext(request_id=request_id)
         token = request_context_var.set(context)
 
+        server_span = trace.get_current_span()  # a no-op one when tracing is off
         status = 500
         response_started = False
 
@@ -60,6 +68,9 @@ class RequestContextMiddleware:
                 # before the response started is reported. (Once headers are sent, they
                 # can't change: a streamed response reports the state at its first byte.)
                 MutableHeaders(scope=message).update(context.response_headers())
+            elif message["type"] == "http.response.body" and not message.get("more_body"):
+                # Now: the server span ends as soon as this last message is sent.
+                describe_request(server_span, context)
             await send(message)
 
         try:
@@ -72,6 +83,7 @@ class RequestContextMiddleware:
                 raise
             await internal_error_response()(scope, receive, send_with_request_id)
         finally:
+            describe_request(server_span, context)  # a client that left got no last message
             log = access_log.error if status >= 500 else access_log.info
             log(
                 "request",
@@ -81,9 +93,19 @@ class RequestContextMiddleware:
                 latency_ms=context.elapsed_ms(),
                 **context.log_fields(),
             )
+            _count_request(scope, context, status)
             _publish_usage(scope, context, status)
             request_context_var.reset(token)
             structlog.contextvars.clear_contextvars()
+
+
+def _count_request(scope: Scope, context: RequestContext, status: int) -> None:
+    if scope["method"] != "POST" or scope["path"] != CHAT_PATH:
+        return
+    app = scope.get("app")
+    metrics: GatewayMetrics | None = None if app is None else getattr(app.state, "metrics", None)
+    if metrics is not None:
+        metrics.observe_request(context, status=status)
 
 
 def _publish_usage(scope: Scope, context: RequestContext, status: int) -> None:

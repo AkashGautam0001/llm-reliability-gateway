@@ -1,0 +1,15 @@
+# Loads every dashboard JSON in the folder below, and reloads a file when it changes.
+# The files are the source: edits made in the UI can't be saved over them. Export the
+# edited dashboard's JSON and commit it instead.
+
+apiVersion: 1
+
+providers:
+  - name: gateway
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 15   # above 10 it polls; below, it needs file events, which
+                                # Docker Desktop's mounts don't deliver
+    options:
+      path: /var/lib/grafana-dashboards

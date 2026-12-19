@@ -44,13 +44,18 @@ and a request context, all passed in, so tests swap any of them.
 
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import partial
+
+from opentelemetry import trace
+from opentelemetry.semconv._incubating.attributes import gen_ai_attributes as gen_ai
+from opentelemetry.trace import NoOpTracer, Span, SpanKind, StatusCode, Tracer
 
 from gateway.core.clock import SYSTEM_CLOCK, Clock
 from gateway.core.context import AttemptRecord, RequestContext
 from gateway.core.deadline import Deadline
 from gateway.core.errors import AllProvidersUnavailableError
 from gateway.core.logging import get_logger
-from gateway.domain import ChatChunk, ChatRequest, ChatResult, ProviderError
+from gateway.domain import ChatChunk, ChatRequest, ChatResult, ProviderError, Usage
 from gateway.providers import Provider
 from gateway.resilience.backoff import Backoff
 from gateway.resilience.breaker import BreakerRegistry, BreakerState, CircuitBreaker, Permit
@@ -59,6 +64,7 @@ from gateway.resilience.retry import RetryAction, RetryDecision, classify
 from gateway.resilience.retry_budget import RetryBudget, RetryBudgets
 from gateway.resilience.timeouts import complete_within, stream_within
 from gateway.routing.config import Candidate, RetryConfig
+from gateway.telemetry.metrics import GatewayMetrics
 
 log = get_logger("gateway.executor")
 
@@ -80,11 +86,15 @@ class Executor:
         breakers: BreakerRegistry | None = None,
         budgets: RetryBudgets | None = None,
         bulkheads: Bulkheads | None = None,
+        metrics: GatewayMetrics | None = None,
+        tracer: Tracer | None = None,
     ) -> None:
         self._providers = providers
         self._breakers = breakers
         self._budgets = budgets
         self._bulkheads = bulkheads
+        self._metrics = metrics
+        self._tracer = tracer or NoOpTracer()
         self._retry = retry
         self._backoff = backoff or Backoff(base_s=retry.base_s, cap_s=retry.cap_s)
         self._clock = clock
@@ -106,7 +116,8 @@ class Executor:
                 deadline=deadline,
             )
 
-        result, lease = await self._run(candidates, deadline, attempt)
+        result, lease = await self._run(request.model, candidates, deadline, attempt)
+        _record_usage(lease.span, result.usage)
         lease.settle()
         return result
 
@@ -147,16 +158,21 @@ class Executor:
                 await chunks.aclose()
                 raise
 
-        (served_by, first, chunks), lease = await self._run(candidates, deadline, attempt)
+        (served_by, first, chunks), lease = await self._run(
+            request.model, candidates, deadline, attempt
+        )
         received = 0  # chunks handed on; > 0 means committed
         finished = False
         cut: ProviderError | None = None
         try:
             if first is not None:
                 received += 1
+                lease.span.add_event("first_chunk")
+                _record_usage(lease.span, first.usage)
                 yield first
                 async for chunk in chunks:
                     received += 1
+                    _record_usage(lease.span, chunk.usage)
                     yield chunk
             finished = True
         except ProviderError as error:
@@ -201,6 +217,7 @@ class Executor:
 
     async def _run[T](
         self,
+        alias: str,
         candidates: Sequence[Candidate],
         deadline: Deadline,
         attempt: Callable[[Candidate], Awaitable[T]],
@@ -221,6 +238,7 @@ class Executor:
             budget = None if self._budgets is None else self._budgets.get(candidate.provider)
             bulkhead = None if self._bulkheads is None else self._bulkheads.get(candidate.provider)
             retries = 0
+            retry_reason: str | None = None  # set when the next attempt is a retry
             while True:
                 # Asked before every attempt, retries too: our own failures may have just
                 # opened the breaker, and other requests may have filled the bulkhead.
@@ -238,9 +256,27 @@ class Executor:
                 if budget is not None and retries == 0:
                     budget.deposit()  # a first attempt earns retries; a retry doesn't
                 self._begin(candidate)
+                lease.span = self._start_span(
+                    candidate,
+                    number=self._retry.max_attempts - attempts_left,
+                    retry_reason=retry_reason,
+                    state=state,
+                )
+                lease.on_end = partial(self._call_ended, candidate, lease.span)
+                if self._metrics is not None:
+                    if retry_reason is not None:
+                        self._metrics.retry(candidate.provider, retry_reason)
+                    elif index > 0:
+                        previous = candidates[index - 1]
+                        self._metrics.fallback(alias, previous.provider, candidate.provider)
                 start = self._clock.monotonic()
                 try:
-                    result = await attempt(candidate)
+                    # Current only while we wait here, so the HTTP request's span becomes
+                    # its child; it ends with the lease (a stream's, with the stream).
+                    with trace.use_span(
+                        lease.span, record_exception=False, set_status_on_exception=False
+                    ):
+                        result = await attempt(candidate)
                 except ProviderError as error:
                     lease.settle(error)
                     last_error = error
@@ -261,6 +297,7 @@ class Executor:
                     if step.action is RetryAction.RETRY:
                         await self._backoff.sleep(step.backoff_s)
                         retries += 1
+                        retry_reason = decision.reason
                         continue
                     if step.action is RetryAction.FALLBACK:
                         break
@@ -328,6 +365,18 @@ class Executor:
             breaker=None if state is None else state.value,
             action=action.value,
         )
+        # No call, so no span: an event on the request's, or an open breaker's fallback
+        # would look like the first choice. (Over already if a shared call outlived it.)
+        span = trace.get_current_span()
+        if span.is_recording():
+            span.add_event(
+                "candidate_skipped",
+                {
+                    gen_ai.GEN_AI_PROVIDER_NAME: candidate.provider,
+                    gen_ai.GEN_AI_REQUEST_MODEL: candidate.model,
+                    "gateway.skip.reason": reason,
+                },
+            )
         if self._context is None:
             return
         self._context.record_skip(candidate.provider, candidate.model)
@@ -376,6 +425,43 @@ class Executor:
         if attempts_left == 0:
             return _Step(RetryAction.FAIL, limit="attempts")
         return _Step(RetryAction.FALLBACK, limit=limit)
+
+    def _start_span(
+        self,
+        candidate: Candidate,
+        *,
+        number: int,
+        retry_reason: str | None,
+        state: BreakerState | None,
+    ) -> Span:
+        attributes: dict[str, str | int] = {
+            gen_ai.GEN_AI_OPERATION_NAME: "chat",
+            gen_ai.GEN_AI_PROVIDER_NAME: candidate.provider,
+            gen_ai.GEN_AI_REQUEST_MODEL: candidate.model,
+            "gateway.attempt.number": number,
+        }
+        if retry_reason is not None:
+            attributes["gateway.attempt.retry_reason"] = retry_reason
+        if state is not None:
+            attributes["gateway.breaker.state"] = state.value
+        return self._tracer.start_span(
+            f"chat {candidate.model}", kind=SpanKind.CLIENT, attributes=attributes
+        )
+
+    def _call_ended(
+        self, candidate: Candidate, span: Span, outcome: str, error: ProviderError | None
+    ) -> None:
+        """A call is over, however it went: count it and end its span."""
+        if self._metrics is not None:
+            self._metrics.attempt(candidate.provider, outcome)
+        span.set_attribute("gateway.attempt.outcome", outcome)
+        if error is not None:
+            # The category only: a provider's message can quote the request. It is logged.
+            span.set_status(StatusCode.ERROR, outcome)
+            span.set_attribute("error.type", outcome)
+            if error.timeout is not None:
+                span.set_attribute("gateway.timeout", error.timeout)
+        span.end()
 
     def _begin(self, candidate: Candidate) -> None:
         if self._context is not None:
@@ -427,15 +513,25 @@ class Executor:
 _BULKHEAD_FULL = "bulkhead_full"
 
 
+def _record_usage(span: Span, usage: Usage | None) -> None:
+    if usage is not None:
+        span.set_attribute(gen_ai.GEN_AI_USAGE_INPUT_TOKENS, usage.input_tokens)
+        span.set_attribute(gen_ai.GEN_AI_USAGE_OUTPUT_TOKENS, usage.output_tokens)
+
+
 class _Lease:
     """What one call holds while it runs: a breaker permit and a bulkhead slot, each
     optional. Settled exactly once, by whoever learns how the call ended."""
 
-    __slots__ = ("_settled", "bulkhead", "permit")
+    __slots__ = ("_settled", "bulkhead", "on_end", "permit", "span")
 
     def __init__(self) -> None:
         self.permit: tuple[CircuitBreaker, Permit] | None = None
         self.bulkhead: Bulkhead | None = None
+        # The call's trace span, and who is told how it ended (the outcome, and the error
+        # if there was one); none until a call is made.
+        self.span: Span = trace.INVALID_SPAN
+        self.on_end: Callable[[str, ProviderError | None], None] | None = None
         self._settled = False
 
     def settle(self, error: ProviderError | None = None, *, ignored: bool = False) -> None:
@@ -451,6 +547,11 @@ class _Lease:
                 breaker.record_ignored(permit)
             else:
                 breaker.record(permit, error)
+        if self.on_end is not None:
+            if ignored:
+                self.on_end("aborted", None)
+            else:
+                self.on_end("ok" if error is None else error.category.value, error)
 
 
 @dataclass(frozen=True, slots=True)

@@ -119,6 +119,15 @@ class IdempotencyKeyReusedError(InvalidRequestError):
     default_message = "This idempotency key was already used for a different request."
 
 
+class InvalidConfigError(InvalidRequestError):
+    """A config reload was asked for, and the files on disk can't be used. The message
+    lists the problems: only admin keys get this far."""
+
+    status = 422
+    code = "invalid_config"
+    default_message = "The config files are invalid. The config in use was kept."
+
+
 class ContentPolicyError(InvalidRequestError):
     code = "content_policy_violation"
     default_message = "The provider refused this request under its content policy."
@@ -210,6 +219,16 @@ class BudgetExceededError(RateLimitedError):
     code = "budget_exceeded"
     retryable = False  # a spent budget doesn't refill in seconds; retrying only adds load
     default_message = "The spending budget for this key is exhausted."
+
+    def __init__(
+        self,
+        message: str | None = None,
+        *,
+        retry_after_s: float | None = None,
+        scope: str | None = None,
+    ) -> None:
+        super().__init__(message, retry_after_s=retry_after_s)
+        self.scope = scope  # whose budget: "key" or "tenant"; for metrics
 
 
 # 5xx: our side or upstream failed.

@@ -86,3 +86,25 @@ def test_nonsense_settings_are_rejected(
 ) -> None:
     with pytest.raises(ValueError, match="invalid admission limits"):
         AdmissionLimiter(max_in_flight, max_queue=max_queue, max_wait_s=max_wait_s)
+
+
+async def test_wait_idle_returns_once_the_last_request_is_done() -> None:
+    limiter = AdmissionLimiter(2, max_queue=0, max_wait_s=0)
+    assert await limiter.wait_idle(0.01)  # nothing has started
+    await limiter.try_acquire()
+    await limiter.try_acquire()
+    waiting = asyncio.create_task(limiter.wait_idle(5))
+
+    limiter.release()
+    await asyncio.sleep(0)
+    assert not waiting.done()
+    limiter.release()
+
+    assert await waiting
+
+
+async def test_wait_idle_gives_up_after_its_timeout() -> None:
+    limiter = AdmissionLimiter(1, max_queue=0, max_wait_s=0)
+    await limiter.try_acquire()
+
+    assert not await limiter.wait_idle(0.01)

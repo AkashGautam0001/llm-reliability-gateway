@@ -265,7 +265,7 @@ async def test_startup_loads_the_price_table() -> None:
     app = create_app(Settings(_env_file=None, env="test"))
 
     async with app.router.lifespan_context(app):
-        prices: PriceTable = app.state.prices
+        prices: PriceTable = app.state.config_manager.current.prices
         assert ("mock", "mock-small") in prices.models
 
 

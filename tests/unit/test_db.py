@@ -108,7 +108,7 @@ async def test_engine_is_disposed_even_if_startup_fails(
     async def spy(self: object) -> None:
         disposed.append(True)
 
-    monkeypatch.setattr("gateway.main.load_routing_config", broken_config)
+    monkeypatch.setattr("gateway.live_config.load_routing_config", broken_config)
     monkeypatch.setattr(AsyncEngine, "dispose", spy)
 
     with pytest.raises(RuntimeError, match="bad routing config"):

@@ -350,13 +350,19 @@ def error_from_response(
 
 def error_from_exception(exc: httpx2.RequestError, *, provider: str) -> ProviderError:
     """A ``ProviderError`` for a request that got no complete response."""
+    timeout: str | None = None
     if isinstance(exc, httpx2.TimeoutException):
         category = ErrorCategory.TIMEOUT
+        # Waiting for a pooled connection counts as connecting (see ``call_timeout``).
+        connecting = isinstance(exc, httpx2.ConnectTimeout | httpx2.PoolTimeout)
+        timeout = "connect" if connecting else "read"
     elif isinstance(exc, httpx2.TransportError):
         category = ErrorCategory.CONNECTION  # refused, reset, closed mid-body...
     else:
         category = ErrorCategory.MALFORMED  # e.g. a body we couldn't decode
-    return ProviderError(category, f"{type(exc).__name__}: {exc}", provider=provider)
+    return ProviderError(
+        category, f"{type(exc).__name__}: {exc}", provider=provider, timeout=timeout
+    )
 
 
 # --- the adapter ----------------------------------------------------------------------------

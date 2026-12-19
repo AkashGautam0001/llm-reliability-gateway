@@ -370,3 +370,16 @@ def test_exception_categories(exc: httpx2.RequestError, category: ErrorCategory)
     assert error.category is category
     assert error.status is None
     assert error.message.startswith(type(exc).__name__)
+
+
+@pytest.mark.parametrize(
+    ("exc", "limit"),
+    [
+        (httpx2.ConnectTimeout("slow"), "connect"),
+        (httpx2.PoolTimeout("full"), "connect"),
+        (httpx2.ReadTimeout("slow"), "read"),
+        (httpx2.ConnectError("refused"), None),
+    ],
+)
+def test_a_timeout_says_which_limit_was_hit(exc: httpx2.RequestError, limit: str | None) -> None:
+    assert error_from_exception(exc, provider="mock").timeout == limit

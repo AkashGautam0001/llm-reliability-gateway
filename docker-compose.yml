@@ -1,4 +1,5 @@
-# The gateway, its usage worker, two mock providers, PostgreSQL and Redis. Start with: docker compose up --build --wait
+# The gateway, its usage worker, two mock providers, PostgreSQL and Redis, with Prometheus,
+# Grafana and Jaeger to watch them. Start with: docker compose up --build --wait
 # Migrations run first, in the one-shot `migrate` service; the gateway waits for it to succeed.
 #
 # Switch a mock's behaviour from the host, e.g.:
@@ -26,8 +27,18 @@ services:
       GATEWAY_ENV: dev
       GATEWAY_LOG__LEVEL: INFO
       GATEWAY_MOCK__BASE_URL: http://mock-a:9000/v1
+      GATEWAY_SHUTDOWN__READINESS_DELAY_S: 0   # no load balancer here to wait for
+      GATEWAY_TRACING__ENABLED: "true"
+      GATEWAY_TRACING__ENDPOINT: http://jaeger:4318/v1/traces
       GATEWAY_DATABASE__DSN: *database-dsn
       GATEWAY_REDIS__DSN: redis://redis:6379/0
+    # SIGTERM lets requests in flight finish (GATEWAY_SHUTDOWN__DRAIN_TIMEOUT_S, 60 s), then
+    # cleans up. Docker's default of 10 s would cut streams off with SIGKILL.
+    stop_grace_period: 90s
+    volumes:
+      # Edit config/ here, then POST /v1/admin/config/reload. The directory, not the files:
+      # many editors save by replacing a file, which a single-file mount doesn't follow.
+      - ./config:/app/config:ro
     ports:
       - "8000:8000"
     depends_on:
@@ -136,6 +147,60 @@ services:
       timeout: 3s
       retries: 15
 
+  # Observability. Nothing waits for these three: the gateway serves without them. They
+  # show traffic, spend and traces to anyone who can connect, so: localhost only.
+  prometheus:
+    image: prom/prometheus:v3.16.0
+    <<: *hardening
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  # The dashboard: http://localhost:3000. No login needed to look.
+  grafana:
+    image: grafana/grafana:13.3.3
+    <<: *hardening
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"    # as a Viewer, which can't change anything
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}   # dev default
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana-dashboards/gateway.json
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"   # nothing here uses the cloud plugins
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+    volumes:
+      - ./observability/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./observability/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana-dashboards:ro
+    # Its own database in memory: everything worth keeping is in observability/grafana.
+    tmpfs: [/tmp, "/var/lib/grafana:uid=472,gid=0"]
+    ports:
+      - "127.0.0.1:3000:3000"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    depends_on:
+      - prometheus
+
+  # Receives the gateway's traces over OTLP and shows them: http://localhost:16686. Kept in
+  # memory, so a restart empties it. The image has no shell or wget for a health check.
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    <<: *hardening
+    ports:
+      - "127.0.0.1:16686:16686"
+      - "127.0.0.1:4318:4318"              # OTLP/HTTP, for a gateway run on the host
+
 volumes:
   postgres-data:
   redis-data:
+  prometheus-data:

@@ -21,6 +21,20 @@ class LogSettings(BaseModel):
     json_output: bool = True
 
 
+class TracingSettings(BaseModel):
+    """OpenTelemetry traces, sent to a collector (or Jaeger) over OTLP/HTTP. Off by
+    default: without a collector there is nowhere to send them."""
+
+    enabled: bool = False
+    endpoint: AnyHttpUrl = AnyHttpUrl("http://127.0.0.1:4318/v1/traces")
+    service_name: str = Field(default="llm-gateway", min_length=1)
+    # The share of traces kept, 0 to 1. A request that arrives as part of a caller's
+    # trace follows the caller's decision instead.
+    sample_ratio: float = Field(default=1.0, ge=0, le=1)
+    # How long one export may take. Shutdown waits for the last one.
+    export_timeout_s: float = Field(default=5.0, gt=0)
+
+
 class LimitsSettings(BaseModel):
     """Defensive caps on what one request may ask for. Checked before any work is done."""
 
@@ -266,6 +280,19 @@ class UsageSettings(BaseModel):
     worker: UsageWorkerSettings = UsageWorkerSettings()
 
 
+class ShutdownSettings(BaseModel):
+    """Stopping on SIGTERM without cutting requests off (see ``gateway.server``).
+
+    The orchestrator's own grace period must cover both, plus about 25 s to clean up.
+    """
+
+    # How long to keep serving with /readyz failing, for the load balancer to notice. At
+    # least its probe interval times the failures it needs; 0 without a load balancer.
+    readiness_delay_s: float = Field(default=5.0, ge=0)
+    # Then, how long requests in flight may take to finish. Whole seconds.
+    drain_timeout_s: int = Field(default=60, ge=1)
+
+
 class ReadinessSettings(BaseModel):
     """The ``/readyz`` probe: each dependency check must answer within ``timeout_s``.
 
@@ -318,6 +345,7 @@ class Settings(BaseSettings):
     env: Environment = "dev"
     server: ServerSettings = ServerSettings()
     log: LogSettings = LogSettings()
+    tracing: TracingSettings = TracingSettings()
     limits: LimitsSettings = LimitsSettings()
     overload: OverloadSettings = OverloadSettings()
     deadline: DeadlineSettings = DeadlineSettings()
@@ -331,6 +359,7 @@ class Settings(BaseSettings):
     database: DatabaseSettings = DatabaseSettings()
     redis: RedisSettings = RedisSettings()
     readiness: ReadinessSettings = ReadinessSettings()
+    shutdown: ShutdownSettings = ShutdownSettings()
     rate_limit: RateLimitSettings = RateLimitSettings()
     budgets: BudgetSettings = BudgetSettings()
     cache: CacheSettings = CacheSettings()

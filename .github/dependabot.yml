@@ -1,0 +1,38 @@
+# Weekly update pull requests, grouped so each ecosystem opens one, not dozens. Releases
+# wait a week first (cooldown): a hijacked one is usually found and pulled within days.
+# Security updates don't wait.
+version: 2
+updates:
+  - package-ecosystem: uv
+    directory: /
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    groups:
+      python: { patterns: ["*"] }
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    groups:
+      actions: { patterns: ["*"] }
+
+  - package-ecosystem: docker
+    directory: /
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    ignore:
+      # A new Python version is a decision (requires-python, the CI matrix), not an update.
+      - dependency-name: python
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    groups:
+      compose: { patterns: ["*"] }
+    ignore:
+      # A new PostgreSQL major can't read the old one's data directory.
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]

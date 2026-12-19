@@ -5,6 +5,7 @@ import random
 import re
 import time
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -285,7 +286,7 @@ async def test_startup_loads_the_configured_file(tmp_path: Path) -> None:
     app = create_app(Settings(_env_file=None, env="test", routing_config=config_file(tmp_path)))
 
     async with app.router.lifespan_context(app):
-        router: Router = app.state.router
+        router: Router = app.state.config_manager.current.router
         assert router.aliases == ["fast"]
         assert names(router.candidates("fast", REQUEST)) == ["tiny"]
 
@@ -340,7 +341,9 @@ class TestThroughTheGateway:
     ) -> None:
         """`smart` is split 90/10 between mock-large and mock-small: both show up, and
         the body's `model` always matches the X-Gateway-Model header."""
-        app.state.router = Router(app.state.router.config, rng=random.Random(3))
+        manager = app.state.config_manager
+        router = Router(manager.current.router.config, rng=random.Random(3))
+        manager.current = replace(manager.current, router=router)
         seen: Counter[str] = Counter()
 
         for _ in range(40):

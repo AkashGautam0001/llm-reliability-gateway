@@ -33,6 +33,8 @@ class AdmissionLimiter:
         self._semaphore = asyncio.Semaphore(max_in_flight)
         self._in_flight = 0
         self._queued = 0
+        self._idle = asyncio.Event()
+        self._idle.set()
 
     @property
     def in_flight(self) -> int:
@@ -58,6 +60,16 @@ class AdmissionLimiter:
             finally:
                 self._queued -= 1
         self._in_flight += 1
+        self._idle.clear()
+        return True
+
+    async def wait_idle(self, timeout_s: float) -> bool:
+        """Wait until no request is in flight; False if that takes over ``timeout_s``."""
+        try:
+            async with asyncio.timeout(timeout_s):
+                await self._idle.wait()
+        except TimeoutError:
+            return False
         return True
 
     def release(self) -> None:
@@ -65,4 +77,6 @@ class AdmissionLimiter:
             msg = "admission released more often than acquired"
             raise RuntimeError(msg)
         self._in_flight -= 1
+        if self._in_flight == 0:
+            self._idle.set()
         self._semaphore.release()

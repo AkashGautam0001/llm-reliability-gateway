@@ -1,0 +1,11 @@
+# What Prometheus scrapes. Local dev: in production, let your platform discover every
+# gateway instance instead of naming one.
+
+global:
+  scrape_interval: 5s           # quick, so the dashboard feels live; 15-30s is usual
+  evaluation_interval: 5s
+
+scrape_configs:
+  - job_name: gateway
+    static_configs:
+      - targets: ["gateway:8000"]   # GET /metrics, over the compose network

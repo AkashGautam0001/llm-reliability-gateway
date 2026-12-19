@@ -50,7 +50,7 @@ Each key has scopes. Its alias list says which models it may call (`*` for all, 
 
 ### Issuing keys
 
-The `gateway` command (installed with the package, and present in the image) manages tenants and keys directly in the database. There is no admin HTTP API to expose. Run it with the same `GATEWAY_ENV`, `GATEWAY_DATABASE__DSN` and `GATEWAY_AUTH__KEY_PEPPER` as the gateway the keys are for.
+The `gateway` command (installed with the package, and present in the image) manages tenants and keys directly in the database. No HTTP endpoint manages them. Run it with the same `GATEWAY_ENV`, `GATEWAY_DATABASE__DSN` and `GATEWAY_AUTH__KEY_PEPPER` as the gateway the keys are for.
 
 ```bash
 gateway tenants create acme
@@ -93,7 +93,7 @@ The buckets live in Redis and are updated by one Lua script, so every gateway in
 
 With `"stream": true` the answer comes as Server-Sent Events (`text/event-stream`), chunk by chunk, ending with `data: [DONE]`, as OpenAI sends it. Usage is included only when you ask with `stream_options: {"include_usage": true}`. If the provider fails before the first chunk, you get a normal JSON error with the right status. If it fails mid-stream, you get a final `data: {"error": ...}` event and no `[DONE]` (the OpenAI SDKs raise on it). If your client disconnects, the gateway stops reading from the provider. Behind nginx, the gateway's `X-Accel-Buffering: no` header stops nginx from buffering the stream.
 
-The routing config is validated at startup: an unknown provider, a typo'd key or inconsistent timeouts stop the gateway with every problem listed. Set `GATEWAY_ROUTING_CONFIG` to use another file. An unknown alias gets `404 model_not_found`.
+The routing config is validated at startup: an unknown provider, a typo'd key or inconsistent timeouts stop the gateway with every problem listed. Set `GATEWAY_ROUTING_CONFIG` to use another file. An unknown alias gets `404 model_not_found`. Routes and prices can be changed without a restart: see [Changing the config](#changing-the-config).
 
 Prices live in `config/pricing.yaml` (`GATEWAY_PRICING_CONFIG`), in USD per million tokens for input, output and cached input. Each model keeps its whole price history, each entry with an `effective_from`, and a request is priced at the entry in force when it was made, so a price change never alters what earlier requests cost: add a new entry, never edit an old one. Prices are exact decimals, read from the file's text without passing through a binary float. A broken price table stops startup; a routed model with no price is logged as `price_missing`.
 
@@ -135,10 +135,79 @@ curl "localhost:8000/v1/usage?from=2026-12-01&to=2026-12-17&group_by=model" \
 
 Error responses have the body `{"error": {"type", "code", "message", "request_id", "retryable"}}` and an `X-Should-Retry: true|false` header, which the OpenAI SDKs obey: they retry only errors that can succeed on retry.
 
+### Changing the config
+
+Edit the routing or pricing file, bump its `version`, check it, then tell the gateway to load it:
+
+```bash
+gateway config validate config/routing.yaml --pricing config/pricing.yaml    # exits 1, listing every problem
+curl -X POST localhost:8000/v1/admin/config/reload -H "Authorization: Bearer $ADMIN_KEY"
+# {"routing":{"version":2,"previous":1},"pricing":{"version":1,"previous":1}}
+```
+
+`config validate` needs no environment, database or provider keys, so it runs in CI. It accepts every provider the gateway supports. A running gateway accepts only those whose API key is set, so it can still refuse a file that passed.
+
+The reload needs an admin key (`gateway keys create --admin`). Admin keys belong to a tenant, but the config is shared, so a reload affects every tenant. Both files are read again and applied together or not at all. If either has a problem, or changed without a new `version`, the answer is `422 invalid_config` saying what is wrong, and the config in use stays. To roll back, restore the earlier file and reload: a lower version is accepted.
+
+The switch is atomic. A request uses the config it started with to its end, streams included, so a reload drops nothing. Circuit breakers, retry budgets and bulkheads keep their state unless their own section (`breaker`, `retry`, `bulkhead`) changed, in which case that part starts afresh. After a change to `bulkhead`, calls already in flight aren't counted against the new limits.
+
+A reload applies only to the instance that answers it, so with several replicas, call each one (or roll them). Each is logged as `config_reloaded`, or `config_reload_rejected` with the reason, with the versions and the key's prefix, and counted in `gateway_config_reloads_total`. In compose, `config/` is mounted into the gateway, so edits on the host are what it reloads. Environment settings, provider keys included, still need a restart.
+
+### Metrics
+
+`GET /metrics` reports to Prometheus. Like the health probes it needs no API key and is never shed under load. It shows traffic and spend per alias, so block the path at the edge and let only Prometheus reach it.
+
+| Metric | Type | Labels |
+| --- | --- | --- |
+| `gateway_requests_total` | counter | `alias`, `provider`, `status_class`, `cache` |
+| `gateway_request_duration_seconds` | histogram | `alias`, `stream` |
+| `gateway_ttft_seconds` (streams) | histogram | `alias`, `provider` |
+| `gateway_upstream_attempts_total` | counter | `provider`, `outcome` |
+| `gateway_retries_total` | counter | `provider`, `reason` |
+| `gateway_fallback_total` | counter | `alias`, `from_provider`, `to_provider` |
+| `gateway_circuit_state` (0 closed, 1 half-open, 2 open) | gauge | `provider`, `model` |
+| `gateway_inflight_requests` | gauge | `provider` |
+| `gateway_tokens_total` | counter | `direction`, `alias` |
+| `gateway_cost_usd_total` | counter | `alias`, `provider` |
+| `gateway_cache_requests_total` | counter | `result` |
+| `gateway_ratelimit_rejections_total` | counter | `reason` (`requests`, `tokens`) |
+| `gateway_budget_rejections_total` | counter | `scope` (`key`, `tenant`) |
+| `gateway_config_reloads_total` | counter | `outcome` (`ok`, `rejected`) |
+| `gateway_usage_events_total` | counter | `outcome` (`published`, `failed`, `dropped`) |
+| `gateway_usage_pipeline_lag_seconds` | gauge | none |
+
+Requests are chat requests, refused ones included. A label that doesn't apply is `none`: an alias that doesn't exist (so clients can't create series), or the provider of a cached answer. No label names a key or a tenant; those numbers are in `GET /v1/usage`. A stream that fails midway counts as `2xx`, because its status was already sent: watch `gateway_upstream_attempts_total` for those. The usage lag is the age of the oldest usage event not yet in PostgreSQL. Every instance reports the same value (aggregate with `max`), and it is absent while Redis can't be reached.
+
+### Traces
+
+With `GATEWAY_TRACING__ENABLED=true`, every request becomes an OpenTelemetry trace, sent over OTLP/HTTP to `GATEWAY_TRACING__ENDPOINT` (a collector, or Jaeger directly). Under the request's span there is one span per upstream attempt, so a failure, its retry and the fallback that answered are visible side by side:
+
+```
+POST /v1/chat/completions      gateway.alias=fast  gateway.attempts=3  gateway.fallback_used=true
+├── chat mock-small            attempt 1   outcome=server
+├── chat mock-small            attempt 2   outcome=server   retry_reason=server_error
+└── chat mock-large            attempt 3   outcome=ok
+```
+
+Each attempt span carries the provider, model, attempt number, retry reason, breaker state, tokens used and, after a timeout, which limit was hit (`gateway.timeout`: `connect`, `read`, `ttft`, `idle`, `total` or `deadline`). A candidate skipped for an open breaker or a full bulkhead is an event on the request's span. Spans never contain prompts, answers, keys or tenants.
+
+Every log line of a traced request has its `trace_id`. A `traceparent` header from the caller is honoured and passed on to the provider, so a caller that traces also decides whether its requests are sampled; baggage is not passed on. Health probes and `/metrics` are not traced. If the collector is down, spans are lost and requests are unaffected.
+
+### Stopping and rolling deploys
+
+On SIGTERM the gateway stops without cutting anyone off:
+
+1. `/readyz` answers 503 `draining` at once, while requests are still served for `GATEWAY_SHUTDOWN__READINESS_DELAY_S` (5 s). That is the time a load balancer needs to notice and send traffic elsewhere. Set it to at least the probe interval times the failures the balancer waits for.
+2. It stops accepting connections. Requests in flight, streams included, get `GATEWAY_SHUTDOWN__DRAIN_TIMEOUT_S` (60 s) to finish; whatever is left is cancelled.
+3. Cancelled requests settle their budgets, usage events and traces are sent, and the clients close.
+
+Give the orchestrator a grace period that covers the two settings plus 25 s (`terminationGracePeriodSeconds` in Kubernetes, `stop_grace_period` in compose), or it will kill the gateway halfway. Requests may run up to `GATEWAY_DEADLINE__MAX_S`, so raise the drain timeout if clients ask for long deadlines. Ctrl+C skips the delay, and a second one stops at once. This needs `python -m gateway`, as the image runs it: started with the `uvicorn` command instead, the readiness step and the time limit are missing.
+
 ### With Docker
 
 ```bash
-docker compose up --build --wait     # gateway :8000, mock-a :9101, mock-b :9102, postgres :5432, redis :6379
+docker compose up --build --wait     # gateway :8000, mock-a :9101, mock-b :9102, postgres :5432, redis :6379,
+                                     # grafana :3000, prometheus :9090, jaeger :16686
 curl http://127.0.0.1:8000/readyz
 MOCK_A_SCENARIO=primary_down docker compose up --wait   # start mock-a broken
 docker compose down
@@ -147,6 +216,37 @@ docker compose down
 The gateway starts only once PostgreSQL and Redis report healthy. Both keep their data in named volumes (`docker compose down -v` wipes them) and listen on localhost only. Set `POSTGRES_PASSWORD` for anything beyond local dev.
 
 The images run as a non-root user on a read-only filesystem. `docker build .` builds the gateway image; the mock is the `mock` target.
+
+### Dashboard and traces
+
+`docker compose up` also starts Prometheus, Grafana and Jaeger, connected to the gateway and listening on localhost only:
+
+- **Grafana**, <http://localhost:3000>: the dashboard below, no login needed. It covers traffic, latency, time to first token, fallbacks, circuit breakers, cache, tokens and cost, filtered by alias.
+- **Jaeger**, <http://localhost:16686>: one trace per request. Search the service `llm-gateway` for the attribute `gateway.attempts=3` to find requests that needed a retry or a fallback. Traces are kept in memory only.
+- **Prometheus**, <http://localhost:9090>: the raw metrics.
+
+To see something happen, send traffic and break the provider:
+
+```bash
+docker compose exec gateway gateway tenants create demo
+KEY=$(docker compose exec -T gateway gateway keys create --tenant demo --name demo --all-aliases)
+while sleep 0.2; do
+  curl -s -o /dev/null localhost:8000/v1/chat/completions -H "Authorization: Bearer $KEY" \
+    -H "content-type: application/json" -d '{"model": "smart", "messages": [{"role": "user", "content": "hi"}]}'
+done
+
+# in another terminal: an outage, then the recovery
+curl -X POST localhost:9101/_mock/scenario -H "content-type: application/json" -d '{"name": "primary_down"}'
+curl -X DELETE localhost:9101/_mock/scenario
+```
+
+![The Grafana dashboard during a simulated provider outage: server errors rise, both circuit breakers open, then close once the provider is back](docs/images/dashboard.png)
+
+A request that failed twice with 503 and was then answered, in Jaeger:
+
+![A Jaeger trace with three attempt spans under one request: two failed with 503, the third succeeded](docs/images/trace.png)
+
+The dashboard is code: [observability/grafana/dashboards/gateway.json](observability/grafana/dashboards/gateway.json). Edits in Grafana's UI can't be saved there, so export the changed JSON over that file; Grafana reloads it within 15 s. Set `GRAFANA_PASSWORD` to change the `admin` password from its dev default.
 
 ### Mock provider
 
@@ -195,6 +295,21 @@ uv run ruff format .          # format
 uv run mypy src mock_provider # type-check (strict)
 uv run pytest                 # tests with coverage (gate: 85%)
 uv run pre-commit run -a      # everything, on all files
+```
+
+### Security scans
+
+[security.yml](.github/workflows/security.yml) runs on every push and pull request, and daily, since most vulnerabilities are published after the code that has them:
+
+- **gitleaks** looks for secrets in the whole git history. Fake values used in tests are allowed one by one in [.gitleaks.toml](.gitleaks.toml).
+- **pip-audit** checks every version in `uv.lock`, dev tools included, for known vulnerabilities.
+- **Trivy** scans the gateway image, and fails on high and critical vulnerabilities that have a fix. It also writes the image's SBOM (CycloneDX), kept as the run's `sbom` artifact.
+
+GitHub Actions are pinned to commits and the base images to digests, and [Dependabot](.github/dependabot.yml) proposes updates weekly. The dependency check, locally:
+
+```bash
+uv export --locked --all-groups --no-emit-project --format requirements-txt -q -o .venv/audit.txt
+uv run --only-group audit --isolated pip-audit --strict --disable-pip --require-hashes -r .venv/audit.txt
 ```
 
 ### Database migrations

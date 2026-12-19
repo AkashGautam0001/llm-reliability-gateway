@@ -16,6 +16,11 @@ dependencies = [
     "asyncpg>=0.32.0",
     "fastapi>=0.165.2",
     "httpx2>=2.18.1",
+    "opentelemetry-exporter-otlp-proto-http>=1.46.2",
+    "opentelemetry-instrumentation-fastapi>=0.67b2",
+    "opentelemetry-instrumentation-httpx>=0.67b2",
+    "opentelemetry-sdk>=1.46.2",
+    "prometheus-client>=0.22",
     "pydantic-settings>=2.16.4",
     "pyyaml>=6.0.2",
     "redis>=8.2.1",
@@ -37,6 +42,9 @@ build-backend = "hatchling.build"
 packages = ["src/gateway"]
 
 [dependency-groups]
+audit = [
+    "pip-audit>=2.10.1",
+]
 dev = [
     "hypothesis>=6.173.2",
     "mypy>=2.4.1",

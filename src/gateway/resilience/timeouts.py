@@ -36,12 +36,15 @@ def call_timeouts(timeouts: Timeouts, deadline: Deadline, *, streaming: bool) ->
     return CallTimeouts(connect_s=deadline.clamp(timeouts.connect_s), read_s=deadline.clamp(read_s))
 
 
-def _timeout_error(provider: str, what: str, limit_s: float, *, by_deadline: bool) -> ProviderError:
+def _timeout_error(
+    provider: str, what: str, limit_s: float, *, layer: str, by_deadline: bool
+) -> ProviderError:
     reason = "the request deadline" if by_deadline else "its timeout"
     return ProviderError(
         ErrorCategory.TIMEOUT,
         f"{what} did not arrive within {limit_s:.3g}s ({reason})",
         provider=provider,
+        timeout="deadline" if by_deadline else layer,
     )
 
 
@@ -61,7 +64,7 @@ async def complete_within(
     limit_s = deadline.clamp(timeouts.total_s)
     by_deadline = limit_s < timeouts.total_s
     if limit_s <= 0:  # nothing left: don't start a call we can't wait for
-        raise _timeout_error(provider.name, "the response", 0, by_deadline=True)
+        raise _timeout_error(provider.name, "the response", 0, layer="total", by_deadline=True)
     http_timeouts = call_timeouts(timeouts, deadline, streaming=False)
     timer = asyncio.timeout(limit_s)
     try:
@@ -71,7 +74,7 @@ async def complete_within(
         if not timer.expired():
             raise  # some other TimeoutError: not ours to relabel
         raise _timeout_error(
-            provider.name, "the response", limit_s, by_deadline=by_deadline
+            provider.name, "the response", limit_s, layer="total", by_deadline=by_deadline
         ) from None
 
 
@@ -95,13 +98,13 @@ async def stream_within(
         request, model=model, timeouts=call_timeouts(timeouts, deadline, streaming=True)
     )
     first_s = min(timeouts.ttft_s, timeouts.total_s)  # equal unless misconfigured: ttft ≤ total
-    limit_s, what = deadline.clamp(first_s), "the first token"
+    limit_s, what, layer = deadline.clamp(first_s), "the first token", "ttft"
     by_deadline = limit_s < first_s
     try:
         while True:
             if limit_s <= 0:
                 # asyncio.timeout(0) still lets an already-buffered chunk through.
-                raise _timeout_error(provider.name, what, 0, by_deadline=True)
+                raise _timeout_error(provider.name, what, 0, layer=layer, by_deadline=True)
             timer = asyncio.timeout(limit_s)
             try:
                 async with timer:
@@ -112,10 +115,10 @@ async def stream_within(
                 if not timer.expired():
                     raise
                 raise _timeout_error(
-                    provider.name, what, limit_s, by_deadline=by_deadline
+                    provider.name, what, limit_s, layer=layer, by_deadline=by_deadline
                 ) from None
             yield chunk
-            limit_s, what = deadline.clamp(timeouts.idle_s), "the next chunk"
+            limit_s, what, layer = deadline.clamp(timeouts.idle_s), "the next chunk", "idle"
             by_deadline = limit_s < timeouts.idle_s
     finally:
         # Already closed after a timeout (the cancellation ended it) or at the end; not if

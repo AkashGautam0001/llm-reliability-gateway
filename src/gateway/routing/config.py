@@ -276,6 +276,9 @@ def load_routing_config(
     except OSError as exc:
         msg = f"cannot read routing config {path}: {exc.strerror or exc}"
         raise RoutingConfigError(msg) from None
+    except UnicodeDecodeError as exc:
+        msg = f"routing config {path} is not UTF-8 text: {exc}"
+        raise RoutingConfigError(msg) from None
     try:
         data = yaml.load(text, Loader=StrictLoader)  # noqa: S506 - a SafeLoader subclass
     except yaml.YAMLError as exc:

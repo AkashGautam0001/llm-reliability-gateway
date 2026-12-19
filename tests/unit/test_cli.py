@@ -2,6 +2,7 @@
 before any query (the engine is lazy, so none of these needs PostgreSQL)."""
 
 import getpass
+from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
@@ -24,9 +25,10 @@ def test_help_lists_the_command_groups() -> None:
     assert "keys" in out
     assert "budgets" in out
     assert "worker" in out
+    assert "config" in out
 
 
-@pytest.mark.parametrize("group", ["keys", "tenants", "budgets", "worker"])
+@pytest.mark.parametrize("group", ["keys", "tenants", "budgets", "worker", "config"])
 def test_a_group_without_a_command_shows_its_help(group: str) -> None:
     code, out, err = invoke(group)
 
@@ -142,3 +144,82 @@ def test_worker_usage_runs_the_usage_writer_with_the_settings(
 
     assert code == 0
     assert ran == [cli.get_settings()]
+
+
+# --- config validate --------------------------------------------------------------------------
+
+CONFIG = Path(__file__).parents[2] / "config"
+
+
+def test_the_shipped_config_is_valid() -> None:
+    code, out, err = invoke(
+        "config",
+        "validate",
+        str(CONFIG / "routing.yaml"),
+        "--pricing",
+        str(CONFIG / "pricing.yaml"),
+    )
+
+    assert code == 0
+    assert out == ""
+    assert err.count(": valid (version ") == 2
+    assert "warning" not in err
+
+
+def test_a_bad_config_fails_with_every_problem(tmp_path: Path) -> None:
+    text = (CONFIG / "routing.yaml").read_text(encoding="utf-8")
+    path = tmp_path / "routing.yaml"
+    path.write_text(
+        text.replace("provider: mock\n", "provider: mokc\n").replace(
+            "min_calls: 10", "min_calls: 0"
+        ),
+        encoding="utf-8",
+    )
+
+    code, _, err = invoke("config", "validate", str(path))
+
+    assert code == 1
+    assert "aliases.fast.candidates.0.provider: unknown provider 'mokc'" in err
+    assert "breaker.min_calls" in err
+
+
+def test_providers_without_a_key_here_are_still_known(tmp_path: Path) -> None:
+    """CI has no provider keys, and must be able to check a config that needs them."""
+    path = tmp_path / "routing.yaml"
+    path.write_text(
+        "version: 1\n"
+        "aliases: {fast: {candidates: [{provider: openai, model: m}]}}\n"
+        "models: {openai: {m: {context_window: 1000}}}\n",
+        encoding="utf-8",
+    )
+
+    code, _, err = invoke(
+        "config", "validate", str(path), "--pricing", str(CONFIG / "pricing.yaml")
+    )
+
+    assert code == 0
+    assert "warning: openai/m has no price in force now." in err
+
+
+def test_a_bad_price_table_fails(tmp_path: Path) -> None:
+    path = tmp_path / "pricing.yaml"
+    path.write_text("version: 1\n", encoding="utf-8")
+
+    code, _, err = invoke(
+        "config", "validate", str(CONFIG / "routing.yaml"), "--pricing", str(path)
+    )
+
+    assert code == 1
+    assert "invalid price table" in err
+
+
+@pytest.mark.parametrize("option", [[], ["--pricing"]])
+def test_a_file_that_is_not_utf8_is_refused(tmp_path: Path, option: list[str]) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text("version: 1\n", encoding="utf-16")  # as PowerShell's `>` can write it
+    files = [str(CONFIG / "routing.yaml"), *option, str(path)] if option else [str(path)]
+
+    code, _, err = invoke("config", "validate", *files)
+
+    assert code == 1
+    assert "is not UTF-8 text" in err
