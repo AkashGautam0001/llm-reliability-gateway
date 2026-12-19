@@ -132,7 +132,7 @@ services:
       start_period: 10s
 
   redis:
-    image: redis:7-alpine
+    image: redis:8-alpine
     security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
     # Append-only file: the usage stream must survive a Redis restart.
@@ -150,7 +150,7 @@ services:
   # Observability. Nothing waits for these three: the gateway serves without them. They
   # show traffic, spend and traces to anyone who can connect, so: localhost only.
   prometheus:
-    image: prom/prometheus:v3.16.0
+    image: prom/prometheus:v3.17.0
     <<: *hardening
     volumes:
       - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
@@ -165,7 +165,7 @@ services:
 
   # The dashboard: http://localhost:3000. No login needed to look.
   grafana:
-    image: grafana/grafana:13.3.3
+    image: grafana/grafana:13.4.0
     <<: *hardening
     environment:
       GF_AUTH_ANONYMOUS_ENABLED: "true"    # as a Viewer, which can't change anything
